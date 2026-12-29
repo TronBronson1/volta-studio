@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import sandbox_git
+
 BASE_DIR = (
     Path(sys.executable).resolve().parent
     if getattr(sys, "frozen", False)
@@ -22,7 +24,14 @@ SANDBOX_DIR.mkdir(parents=True, exist_ok=True)
 
 TOOL_CATEGORIES: dict[str, list[str]] = {
     "python": ["run_python"],
-    "sandbox_files": ["sandbox_list", "sandbox_read", "sandbox_write"],
+    "sandbox_files": [
+        "sandbox_list",
+        "sandbox_read",
+        "sandbox_write",
+        "sandbox_history",
+        "sandbox_diff",
+        "sandbox_rollback",
+    ],
     "browser": ["browse_url", "screenshot_url"],
 }
 
@@ -87,6 +96,47 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "content": {"type": "string", "description": "File contents to write."},
                 },
                 "required": ["path", "content"],
+            },
+        },
+    },
+    "sandbox_history": {
+        "type": "function",
+        "function": {
+            "name": "sandbox_history",
+            "description": "List recent automatic Git checkpoints and green-* known-good tags in the sandbox.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "description": "Max commits to show (default 15)."}
+                },
+            },
+        },
+    },
+    "sandbox_diff": {
+        "type": "function",
+        "function": {
+            "name": "sandbox_diff",
+            "description": "Show git diff between a checkpoint/tag (e.g. 'green-1' or 'HEAD~1') and current HEAD.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ref": {"type": "string", "description": "Git ref or tag (default 'HEAD~1')."},
+                    "path": {"type": "string", "description": "Optional relative file path."},
+                },
+            },
+        },
+    },
+    "sandbox_rollback": {
+        "type": "function",
+        "function": {
+            "name": "sandbox_rollback",
+            "description": "Restore the sandbox to a previous checkpoint or green-* tag (creates a safety backup first).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ref": {"type": "string", "description": "Git commit SHA or tag (e.g., 'green-1')."}
+                },
+                "required": ["ref"],
             },
         },
     },
@@ -184,10 +234,23 @@ def _run_python_sync(code: str, python_exe: str) -> dict[str, Any]:
             timeout=10,
         )
         output = (proc.stdout or "") + (f"\n[stderr]\n{proc.stderr}" if proc.stderr else "")
-        return {
+        res: dict[str, Any] = {
             "exit_code": proc.returncode,
             "output": output[:8000] or "(no output)",
         }
+        if proc.returncode == 0:
+            hist = sandbox_git.list_history(limit=1)
+            if hist.get("commits"):
+                g = sandbox_git.mark_known_good("run_python passed")
+                if g.get("tag"):
+                    res["green_tag"] = g["tag"]
+        else:
+            latest = sandbox_git.get_latest_green_tag()
+            if latest:
+                res["regression_hint"] = (
+                    f"Last known-good build is {latest}. Use sandbox_diff or sandbox_rollback to inspect/recover."
+                )
+        return res
     except subprocess.TimeoutExpired:
         return {"error": "Execution timed out after 10 seconds."}
     finally:
@@ -203,7 +266,7 @@ def _sandbox_list_sync(subdir: str = "") -> dict[str, Any]:
         raise ValueError(f"Directory not found: {subdir}")
     entries: list[dict[str, Any]] = []
     for item in sorted(target.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
-        if item.name == "_runs":
+        if item.name in ("_runs", ".git"):
             continue
         rel = item.relative_to(SANDBOX_DIR).as_posix()
         entries.append(
@@ -229,10 +292,16 @@ def _sandbox_write_sync(path: str, content: str) -> dict[str, Any]:
     if not path.strip():
         raise ValueError("Path cannot be empty.")
     target = safe_sandbox_path(path)
+    rel = target.relative_to(SANDBOX_DIR).as_posix()
+    sandbox_git.pre_modify_checkpoint(rel, content)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
-    rel = target.relative_to(SANDBOX_DIR).as_posix()
-    res: dict[str, Any] = {"written": rel, "bytes": len(content.encode("utf-8"))}
+    post = sandbox_git.post_modify_commit(rel, source="sandbox_write")
+    res: dict[str, Any] = {
+        "written": rel,
+        "bytes": len(content.encode("utf-8")),
+        "git_commit": post.get("sha"),
+    }
     if target.suffix.lower() in (".html", ".htm"):
         res["preview_url"] = f"/api/sandbox-file/{rel}"
     return res
@@ -306,6 +375,12 @@ async def execute_tool(name: str, args: dict[str, Any], python_exe: str) -> dict
             return _sandbox_read_sync(str(args.get("path", "")))
         if name == "sandbox_write":
             return _sandbox_write_sync(str(args.get("path", "")), str(args.get("content", "")))
+        if name == "sandbox_history":
+            return sandbox_git.list_history(limit=int(args.get("limit", 15)))
+        if name == "sandbox_diff":
+            return sandbox_git.diff_ref(str(args.get("ref", "HEAD~1")), args.get("path"))
+        if name == "sandbox_rollback":
+            return sandbox_git.rollback(str(args.get("ref", "")))
         if name == "browse_url":
             return await _browse_url_async(str(args.get("url", "")))
         if name == "screenshot_url":

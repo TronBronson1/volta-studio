@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import sandbox_git
 from engine_updater import EngineUpdater
 from hf_manager import DownloadManager, list_hf_gguf_files, search_hf_models
 from normy_bench import (
@@ -570,6 +571,15 @@ class SandboxUploadRequest(BaseModel):
     content: str
 
 
+class SandboxCheckpointRequest(BaseModel):
+    reason: str = "manual checkpoint"
+    mark_green: bool = False
+
+
+class SandboxRollbackRequest(BaseModel):
+    ref: str
+
+
 class ChatStreamRequest(BaseModel):
     messages: list[ChatMessage]
     temperature: float = 0.7
@@ -821,7 +831,7 @@ def get_skills() -> dict[str, Any]:
 def get_sandbox_files() -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for p in sorted(SANDBOX_DIR.rglob("*")):
-        if "_runs" in p.parts:
+        if "_runs" in p.parts or ".git" in p.parts:
             continue
         if p.is_file():
             rel = p.relative_to(SANDBOX_DIR).as_posix()
@@ -853,16 +863,47 @@ def upload_sandbox_file(req: SandboxUploadRequest) -> dict[str, Any]:
         target = safe_sandbox_path(raw_name)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    rel = target.relative_to(SANDBOX_DIR).as_posix()
+    sandbox_git.pre_modify_checkpoint(rel, req.content)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(req.content, encoding="utf-8")
-    rel = target.relative_to(SANDBOX_DIR).as_posix()
+    post = sandbox_git.post_modify_commit(rel, source="user_upload")
     preview_url = f"/api/sandbox-file/{rel}" if target.suffix.lower() in (".html", ".htm") else None
     return {
         "name": raw_name,
         "path": rel,
         "bytes": len(req.content.encode("utf-8")),
         "preview_url": preview_url,
+        "git_commit": post.get("sha"),
     }
+
+
+@app.get("/api/sandbox/history")
+def get_sandbox_history(limit: int = 25) -> dict[str, Any]:
+    return sandbox_git.list_history(limit=limit)
+
+
+@app.post("/api/sandbox/checkpoint")
+def create_sandbox_checkpoint(req: SandboxCheckpointRequest) -> dict[str, Any]:
+    if req.mark_green:
+        return sandbox_git.mark_known_good(req.reason)
+    return sandbox_git.checkpoint(req.reason)
+
+
+@app.post("/api/sandbox/rollback")
+def rollback_sandbox(req: SandboxRollbackRequest) -> dict[str, Any]:
+    try:
+        return sandbox_git.rollback(req.ref)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/sandbox/diff")
+def diff_sandbox(ref: str = "HEAD~1", path: str | None = None) -> dict[str, Any]:
+    try:
+        return sandbox_git.diff_ref(ref, path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/tools/approve")
@@ -920,6 +961,13 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
         system_parts.append(f"[Session Memory Notes — Prior Compacted Context]\n{req.session_notes.strip()}")
     if skill_prompts:
         system_parts.append("\n".join(skill_prompts))
+    if req.tool_modes.get("sandbox_files", "off") != "off":
+        hist = sandbox_git.list_history(limit=1)
+        if hist.get("head"):
+            system_parts.append(
+                f"[Sandbox Git Safety Net] HEAD={hist['head']}, latest_green={hist.get('latest_green') or 'none'}. "
+                "Pre-edit checkpoints are automatic; use sandbox_history, sandbox_diff, or sandbox_rollback if needed."
+            )
 
     messages: list[dict[str, Any]] = []
     if system_parts:
@@ -1234,6 +1282,9 @@ async def compact_chat(req: CompactRequest) -> dict[str, Any]:
         data = resp.json()
 
     notes = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    git_summary = sandbox_git.get_compaction_summary(limit=10)
+    if git_summary:
+        notes = f"{notes}\n\n{git_summary}".strip()
     chat_id = re.sub(r"[^a-zA-Z0-9_-]", "", req.chat_id or "") or uuid.uuid4().hex[:12]
     notes_path = NOTES_DIR / f"{chat_id}.md"
     notes_path.write_text(notes, encoding="utf-8")

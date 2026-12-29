@@ -864,6 +864,103 @@ $("btn-save-notes").addEventListener("click", async () => {
   $("notes-modal").classList.add("hidden");
 });
 
+/* Sandbox Checkpoints & Rollback */
+async function loadCheckpoints() {
+  const statusEl = $("checkpoints-status");
+  const listEl = $("checkpoints-list");
+  const diffEl = $("checkpoint-diff-pre");
+  if (!listEl || !statusEl) return;
+  diffEl?.classList.add("hidden");
+  statusEl.textContent = "Loading sandbox git history...";
+  try {
+    const data = await api("/api/sandbox/history?limit=25");
+    statusEl.textContent = `HEAD: ${data.head || "none"}  ·  Latest Known-Good: ${data.latest_green || "none"}`;
+    const commits = data.commits || [];
+    if (!commits.length) {
+      listEl.innerHTML = `<p class="muted">No sandbox commits yet. Write or upload a file to start tracking.</p>`;
+      return;
+    }
+    listEl.innerHTML = commits
+      .map((c) => {
+        const tags = (c.tags || [])
+          .map((t) => `<span class="green-pill">${escapeHtml(t)}</span>`)
+          .join("");
+        const ref = c.tags && c.tags.length ? c.tags[0] : c.sha;
+        return `
+          <div class="checkpoint-row">
+            <div class="checkpoint-meta">
+              <div class="checkpoint-title">
+                <code>${escapeHtml(c.sha)}</code>
+                ${tags}
+                <span>${escapeHtml(c.message)}</span>
+              </div>
+              <div class="muted" style="font-size:11px;">${escapeHtml(c.date)}${c.stat ? ` · ${escapeHtml(c.stat)}` : ""}</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button class="btn btn-secondary btn-xs" onclick="viewCheckpointDiff('${escapeHtml(ref)}')">Diff</button>
+              <button class="btn btn-primary btn-xs" onclick="restoreCheckpoint('${escapeHtml(ref)}')">↩ Restore</button>
+            </div>
+          </div>`;
+      })
+      .join("");
+  } catch (err) {
+    statusEl.textContent = `Failed to load checkpoints: ${err.message}`;
+  }
+}
+
+window.viewCheckpointDiff = async (ref) => {
+  const diffEl = $("checkpoint-diff-pre");
+  if (!diffEl) return;
+  diffEl.classList.remove("hidden");
+  diffEl.textContent = `Loading diff vs ${ref}...`;
+  try {
+    const res = await api(`/api/sandbox/diff?ref=${encodeURIComponent(ref)}`);
+    diffEl.textContent = res.diff || "(no differences)";
+  } catch (err) {
+    diffEl.textContent = `Diff error: ${err.message}`;
+  }
+};
+
+window.restoreCheckpoint = async (ref) => {
+  if (!confirm(`Restore sandbox files to ${ref}? (A pre-rollback safety backup commit will be created first.)`)) {
+    return;
+  }
+  try {
+    await api("/api/sandbox/rollback", {
+      method: "POST",
+      body: JSON.stringify({ ref }),
+    });
+    await loadCheckpoints();
+  } catch (err) {
+    alert(`Rollback failed: ${err.message}`);
+  }
+};
+
+$("btn-open-checkpoints")?.addEventListener("click", async () => {
+  $("checkpoints-modal")?.classList.remove("hidden");
+  await loadCheckpoints();
+});
+$("btn-close-checkpoints")?.addEventListener("click", () => {
+  $("checkpoints-modal")?.classList.add("hidden");
+});
+$("btn-refresh-checkpoints")?.addEventListener("click", loadCheckpoints);
+$("btn-save-checkpoint")?.addEventListener("click", async () => {
+  const reason = prompt("Checkpoint label:", "manual checkpoint");
+  if (reason === null) return;
+  await api("/api/sandbox/checkpoint", {
+    method: "POST",
+    body: JSON.stringify({ reason: reason.trim() || "manual checkpoint", mark_green: false }),
+  });
+  await loadCheckpoints();
+});
+$("btn-mark-green")?.addEventListener("click", async () => {
+  await api("/api/sandbox/checkpoint", {
+    method: "POST",
+    body: JSON.stringify({ reason: "verified known-good", mark_green: true }),
+  });
+  await loadCheckpoints();
+});
+
 async function saveCurrentChat() {
   if (!state.messages.length) return;
   const firstUser = state.messages.find((m) => m.role === "user")?.content || "New Chat";

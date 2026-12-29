@@ -100,6 +100,7 @@
                 </label>
                 <button id="btn-compact-ctx" class="btn btn-secondary btn-xs" type="button" title="Compress older turns into Session Notes now">🗜 Compact</button>
                 <button id="btn-open-notes" class="btn btn-secondary btn-xs" type="button" title="View or edit Session Notes">📝 Notes</button>
+                <button id="btn-open-checkpoints" class="btn btn-secondary btn-xs" type="button" title="Sandbox Git Checkpoints & Rollback">↺ Checkpoints</button>
               </div>
 
               <div class="chat-composer" id="chat-composer">
@@ -516,6 +517,26 @@
             <button type="button" id="btn-node-reset" class="btn btn-secondary btn-sm">Clear</button>
           </div>
         </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sandbox Checkpoints & Rollback Modal -->
+  <div id="checkpoints-modal" class="preview-modal hidden">
+    <div class="nodes-dialog">
+      <div class="preview-header">
+        <span>Sandbox Checkpoints &amp; Recovery</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button id="btn-save-checkpoint" class="btn btn-secondary btn-xs">+ Checkpoint</button>
+          <button id="btn-mark-green" class="btn btn-primary btn-xs">✅ Mark Green</button>
+          <button id="btn-refresh-checkpoints" class="btn btn-secondary btn-xs">Refresh</button>
+          <button id="btn-close-checkpoints" class="btn btn-danger btn-xs">Close</button>
+        </div>
+      </div>
+      <div class="nodes-body">
+        <div id="checkpoints-status" class="muted" style="font-size:12px;"></div>
+        <div id="checkpoints-list" class="nodes-list"></div>
+        <pre id="checkpoint-diff-pre" class="checkpoint-diff-pre hidden"></pre>
       </div>
     </div>
   </div>
