@@ -1,0 +1,7 @@
+{
+  "id": "js-game-builder",
+  "name": "JS Game Builder",
+  "description": "Build self-contained HTML5/Canvas/JS games and interactive apps with live preview.",
+  "tools": ["sandbox_files", "python"],
+  "prompt": "When building browser games or interactive web apps, write clean, self-contained single-file HTML5/Canvas/JS code. You may save files inside the sandbox with `sandbox_write` (e.g., `game.html`) and/or output the full code in a ```html code block so the user can launch Live Preview directly."
+}

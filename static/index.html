@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Volta Studio v2.0 — sm_70 Control Room</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Telemetry Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">sm_70</span>
+        <div>
+          <div class="brand-title">Volta Studio</div>
+          <div class="brand-sub">CUDA 12.8 · Multi-Rig Control</div>
+        </div>
+      </div>
+
+      <div class="node-switcher">
+        <select id="node-select" title="Active Rig"></select>
+        <button id="btn-manage-nodes" class="btn btn-secondary btn-sm">Rigs</button>
+      </div>
+
+      <div id="gpu-strip" class="gpu-strip">
+        <span class="muted">Polling GPU telemetry...</span>
+      </div>
+
+      <div class="status-cluster">
+        <button id="btn-toggle-monster" class="btn btn-sm auto-unload-btn on" type="button" title="Toggle GUI Monster">👾</button>
+        <button id="btn-auto-unload" class="btn btn-sm auto-unload-btn on" type="button" title="Auto-unload model after 15 minutes of inactivity">⏱ 15m ON</button>
+        <div id="engine-status-pill" class="status-pill idle">
+          <span class="dot"></span>
+          <span id="engine-status-text">Idle</span>
+        </div>
+        <button id="btn-top-unload" class="btn btn-danger btn-sm hidden">Unload</button>
+      </div>
+    </header>
+
+    <!-- Main Body -->
+    <div class="workspace">
+      <!-- Left Sidebar -->
+      <aside class="sidebar">
+        <nav class="nav-tabs">
+          <button class="nav-btn active" data-view="chat">Chat</button>
+          <button class="nav-btn" data-view="models">Models</button>
+          <button class="nav-btn" data-view="discover">Discover (HF)</button>
+          <button class="nav-btn" data-view="benchmarks">Benchmarks</button>
+          <button class="nav-btn" data-view="logs">Engine &amp; Logs</button>
+        </nav>
+
+        <div class="sidebar-section-header">
+          <span>Conversations</span>
+          <button id="btn-new-chat" class="btn btn-primary btn-xs">+ New</button>
+        </div>
+        <div id="chat-list" class="chat-list"></div>
+      </aside>
+
+      <!-- Center View Area -->
+      <main class="main-panel">
+        <!-- CHAT VIEW -->
+        <section id="view-chat" class="view active">
+          <div class="chat-layout">
+            <div class="chat-column">
+              <div class="chat-scroll-wrap">
+                <div id="chat-messages" class="chat-messages">
+                  <div class="empty-state">
+                    <h2>Volta Studio v2.0</h2>
+                    <p>Select a GGUF model on the right and click <strong>Load Model</strong>. Paste or attach images for Vision, or enable Tools &amp; Skills in the Goblin Containment panel.</p>
+                  </div>
+                </div>
+                <button id="btn-scroll-bottom" class="scroll-bottom-btn hidden" type="button">↓ Jump to bottom</button>
+              </div>
+
+              <div id="pending-images" class="pending-images hidden"></div>
+              <div id="pending-files" class="pending-files hidden"></div>
+
+              <div class="composer-toolbar">
+                <button id="btn-think-mode" class="think-pill auto" type="button" title="Cycle Think Mode: Auto -> ON -> OFF">Think: Auto</button>
+                <label class="effort-wrap">
+                  <span>Effort</span>
+                  <select id="ctrl-effort">
+                    <option value="default">Default</option>
+                    <option value="minimal">Minimal</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="xhigh">XHigh</option>
+                  </select>
+                </label>
+                <span id="effort-caps-hint" class="muted"></span>
+                <div id="ctx-meter-wrap" class="ctx-meter-wrap" title="Context window used vs remaining">
+                  <div class="ctx-meter-bar"><div id="ctx-meter-fill" class="ctx-meter-fill" style="width:0%"></div></div>
+                  <span id="ctx-meter-label" class="ctx-meter-label">Ctx: 0 / 32,768 (0% · 32,768 left)</span>
+                </div>
+                <label class="toggle-field compact-toggle" title="Automatically compress older turns into Session Notes at 80% context">
+                  <input id="ctrl-auto-compact" type="checkbox" checked />
+                  <span>Auto-Compact</span>
+                </label>
+                <button id="btn-compact-ctx" class="btn btn-secondary btn-xs" type="button" title="Compress older turns into Session Notes now">🗜 Compact</button>
+                <button id="btn-open-notes" class="btn btn-secondary btn-xs" type="button" title="View or edit Session Notes">📝 Notes</button>
+              </div>
+
+              <div class="chat-composer" id="chat-composer">
+                <input id="image-file-input" type="file" accept="image/*" multiple class="hidden" />
+                <input id="text-file-input" type="file" accept=".html,.htm,.js,.ts,.jsx,.tsx,.py,.css,.json,.md,.txt,.csv,.xml,.yaml,.yml,.sql,.sh,.ps1,.bat,.c,.cpp,.h,.rs,.go" multiple class="hidden" />
+                <div class="composer-attach-col">
+                  <button id="btn-attach-img" class="btn btn-secondary btn-sm" title="Attach image (or paste with Ctrl+V)">+ Image</button>
+                  <button id="btn-attach-file" class="btn btn-secondary btn-sm" title="Attach HTML or code file (or drag & drop)">+ File</button>
+                </div>
+                <textarea id="chat-input" rows="2" placeholder="Ask anything, paste an image, or drop HTML/code files... (Enter to send, Shift+Enter for newline)"></textarea>
+                <div class="composer-actions">
+                  <button id="btn-stop" class="btn btn-danger hidden">Stop</button>
+                  <button id="btn-send" class="btn btn-primary">Send</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Controls Panel -->
+            <aside class="controls-panel">
+              <h3>Model &amp; Sampling</h3>
+
+              <label class="field">
+                <span>Model</span>
+                <select id="ctrl-model-select"></select>
+              </label>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Context Size</span>
+                  <input id="ctrl-ctx" type="number" value="32768" step="1024" min="512" />
+                </label>
+                <label class="field">
+                  <span>GPU Layers</span>
+                  <input id="ctrl-ngl" type="number" value="999" min="0" max="999" />
+                </label>
+              </div>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Temperature</span>
+                  <input id="ctrl-temp" type="number" value="0.7" step="0.05" min="0" max="2" />
+                </label>
+                <label class="field">
+                  <span>Max Tokens</span>
+                  <input id="ctrl-max-tokens" type="number" value="2048" step="256" min="64" />
+                </label>
+              </div>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>GPUs (CUDA)</span>
+                  <input id="ctrl-gpus" type="text" value="0" placeholder="0 or all or 0,1,2,3,4,5" />
+                </label>
+                <label class="field">
+                  <span>Split Mode</span>
+                  <select id="ctrl-split-mode">
+                    <option value="layer" selected>Layer (default)</option>
+                    <option value="row">Row (Tensor Parallel)</option>
+                  </select>
+                </label>
+              </div>
+
+              <label class="toggle-field">
+                <input id="ctrl-fa" type="checkbox" checked />
+                <span>Flash Attention (<code>--flash-attn on</code>)</span>
+              </label>
+
+              <label class="toggle-field" id="mmproj-row">
+                <input id="ctrl-mmproj" type="checkbox" />
+                <span>Vision Projector (<code>mmproj</code>)</span>
+              </label>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Speculative (DFlash)</span>
+                  <select id="ctrl-spec-type">
+                    <option value="none" selected>None</option>
+                    <option value="draft-dflash2">DFlash2</option>
+                    <option value="draft-dflash">DFlash</option>
+                    <option value="draft-mtp">MTP</option>
+                    <option value="draft-simple">Simple Draft</option>
+                    <option value="ngram-simple">N-gram</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Draft Model</span>
+                  <select id="ctrl-draft-model">
+                    <option value="">(None)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="preset-btn-row">
+                <button id="btn-preset-pc2" class="btn btn-secondary btn-xs" type="button">PC2 V100S</button>
+                <button id="btn-preset-server" class="btn btn-secondary btn-xs" type="button">6× V100S Server</button>
+              </div>
+
+              <details class="perf-details">
+                <summary>⚡ Performance &amp; Multi-GPU Tuning</summary>
+                <div class="perf-grid">
+                  <div class="field-row">
+                    <label class="field">
+                      <span>KV Cache Quant</span>
+                      <select id="ctrl-kv-type">
+                        <option value="q8_0" selected>q8_0 (2× VRAM)</option>
+                        <option value="f16">f16 (Full)</option>
+                        <option value="q4_0">q4_0 (4× VRAM)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Draft n_max</span>
+                      <input id="ctrl-draft-n-max" type="number" value="3" min="1" max="32" />
+                    </label>
+                  </div>
+                  <div class="field-row">
+                    <label class="field">
+                      <span>CPU MoE (-ncmoe)</span>
+                      <input id="ctrl-ncmoe" type="number" value="0" min="0" max="128" />
+                    </label>
+                    <label class="field">
+                      <span>Slots (-np)</span>
+                      <input id="ctrl-parallel" type="number" value="1" min="1" max="16" />
+                    </label>
+                  </div>
+                  <div class="field-row">
+                    <label class="field">
+                      <span>Cache Reuse</span>
+                      <input id="ctrl-cache-reuse" type="number" value="256" min="0" step="64" />
+                    </label>
+                    <label class="field">
+                      <span>Tensor Split (-ts)</span>
+                      <input id="ctrl-tensor-split" type="text" value="" placeholder="1,1,1,1,1,1" />
+                    </label>
+                  </div>
+                  <label class="toggle-field">
+                    <input id="ctrl-disable-graphs" type="checkbox" />
+                    <span>Disable CUDA Graphs (faster hybrid prefill)</span>
+                  </label>
+                </div>
+              </details>
+
+              <div class="load-actions">
+                <button id="btn-load" class="btn btn-primary full-width">Load Model</button>
+                <button id="btn-unload" class="btn btn-secondary full-width">Unload</button>
+              </div>
+
+              <div id="ctrl-status-banner" class="ctrl-status-banner hidden"></div>
+
+              <div class="panel-divider"></div>
+              <h3>Goblin Containment (Tools)</h3>
+              <div class="tool-controls">
+                <label class="tool-row">
+                  <span>Python Sandbox</span>
+                  <select id="tool-mode-python">
+                    <option value="off">Off</option>
+                    <option value="ask" selected>Ask</option>
+                    <option value="auto">Auto</option>
+                  </select>
+                </label>
+                <label class="tool-row">
+                  <span>Sandbox Files</span>
+                  <select id="tool-mode-sandbox_files">
+                    <option value="off">Off</option>
+                    <option value="ask" selected>Ask</option>
+                    <option value="auto">Auto</option>
+                  </select>
+                </label>
+                <label class="tool-row">
+                  <span>Playwright Browser</span>
+                  <select id="tool-mode-browser">
+                    <option value="off" selected>Off</option>
+                    <option value="ask">Ask</option>
+                    <option value="auto">Auto</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="panel-divider"></div>
+              <h3>Skills</h3>
+              <div id="skills-list" class="skills-list"></div>
+
+              <div class="panel-divider"></div>
+              <label class="field">
+                <span>System Prompt</span>
+                <textarea id="ctrl-system" rows="3" placeholder="Optional system instructions..."></textarea>
+              </label>
+            </aside>
+          </div>
+        </section>
+
+        <!-- MODELS VIEW -->
+        <section id="view-models" class="view">
+          <div class="view-header">
+            <div>
+              <h2>Local GGUF Models</h2>
+              <p class="muted" id="models-dir-label"></p>
+            </div>
+            <div class="view-actions">
+              <input id="model-search" type="search" placeholder="Filter models..." />
+              <button id="btn-refresh-models" class="btn btn-secondary">Refresh</button>
+            </div>
+          </div>
+          <div id="models-grid" class="models-grid"></div>
+        </section>
+
+        <!-- DISCOVER (HF) VIEW -->
+        <section id="view-discover" class="view">
+          <div class="view-header">
+            <div>
+              <h2>Discover GGUF Models (Hugging Face)</h2>
+              <p class="muted">Search GGUFs, check 32GB V100S fit, and download directly into your local model folder.</p>
+            </div>
+            <div class="view-actions">
+              <div class="preset-row">
+                <button class="btn btn-secondary btn-xs hf-preset" data-q="Muse">Muse</button>
+                <button class="btn btn-secondary btn-xs hf-preset" data-q="Qwen4">Qwen4</button>
+                <button class="btn btn-secondary btn-xs hf-preset" data-q="Gemma 4">Gemma 4</button>
+                <button class="btn btn-secondary btn-xs hf-preset" data-q="Qwen3">Qwen3</button>
+              </div>
+              <input id="hf-search-input" type="search" placeholder="Search Hugging Face GGUFs..." />
+              <button id="btn-hf-search" class="btn btn-primary">Search</button>
+            </div>
+          </div>
+
+          <div id="hf-downloads-panel" class="hf-downloads-panel hidden">
+            <h3>Active Downloads</h3>
+            <div id="hf-downloads-list" class="hf-downloads-list"></div>
+          </div>
+
+          <div class="discover-split">
+            <div class="discover-repos">
+              <h3>Repositories</h3>
+              <div id="hf-repo-list" class="hf-repo-list">
+                <div class="muted">Search or click a preset above to browse Hugging Face GGUF repos.</div>
+              </div>
+            </div>
+            <div class="discover-files">
+              <h3 id="hf-files-title">Select a Repository</h3>
+              <div id="hf-file-list" class="hf-file-list">
+                <div class="muted">Choose a repository on the left to inspect its GGUF quants and sizes.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- BENCHMARKS VIEW -->
+        <section id="view-benchmarks" class="view">
+          <div class="bench-subtabs">
+            <button class="bench-subtab active" data-sub="speed">Speed (llama-bench)</button>
+            <button class="bench-subtab" data-sub="normy">Normy Bench (Quality &amp; Agents)</button>
+          </div>
+
+          <div id="bench-sub-speed" class="bench-subpanel active">
+            <div class="view-header">
+              <div>
+                <h2>V100S Speed Leaderboard</h2>
+                <p class="muted">Runs <code>llama-bench.exe -ngl 99 -fa 1 -p 512 -n 128</code> directly on CUDA0.</p>
+              </div>
+              <div class="view-actions">
+                <select id="bench-model-select"></select>
+                <button id="btn-run-bench" class="btn btn-primary">Run Benchmark</button>
+              </div>
+            </div>
+            <div id="bench-status" class="bench-status hidden"></div>
+            <div class="table-wrap">
+              <table class="bench-table">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>Size</th>
+                    <th>Flash Attn</th>
+                    <th>Prompt (pp512)</th>
+                    <th>Generate (tg128)</th>
+                  </tr>
+                </thead>
+                <tbody id="bench-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="bench-sub-normy" class="bench-subpanel">
+            <div class="view-header">
+              <div>
+                <h2>Normy Bench — Real-World Quality &amp; Agent Studies</h2>
+                <p class="muted">Runs deterministic &amp; stateful agent packs against your loaded Volta Studio model, plus your imported legacy studies.</p>
+              </div>
+              <div class="view-actions">
+                <select id="normy-pack-select"></select>
+                <select id="normy-think-select">
+                  <option value="auto">Think: Auto</option>
+                  <option value="on">Think: ON</option>
+                  <option value="off">Think: OFF</option>
+                </select>
+                <button id="btn-run-normy" class="btn btn-primary">Run Normy Study</button>
+                <button id="btn-stop-normy" class="btn btn-danger hidden">Stop</button>
+              </div>
+            </div>
+            <div id="normy-active-banner" class="bench-status hidden"></div>
+            <div class="table-wrap">
+              <table class="bench-table">
+                <thead>
+                  <tr>
+                    <th>Source</th>
+                    <th>Study / Model</th>
+                    <th>Suite</th>
+                    <th>Passed / Graded</th>
+                    <th>Pending</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="normy-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- LOGS VIEW -->
+        <section id="view-logs" class="view">
+          <div class="engine-updater-card">
+            <div class="engine-meta">
+              <div class="engine-meta-title">
+                <strong>Volta llama.cpp Engine</strong>
+                <span class="badge accent">sm_70 / CUDA 12.8</span>
+              </div>
+              <div id="engine-commit-info" class="muted">Checking git commit...</div>
+            </div>
+            <div class="view-actions">
+              <button id="btn-update-engine" class="btn btn-primary">Pull &amp; Rebuild llama.cpp (sm_70)</button>
+            </div>
+          </div>
+          <div id="engine-update-logs-wrap" class="engine-update-logs-wrap hidden">
+            <div class="muted" style="margin-bottom:4px;">Build Output:</div>
+            <pre id="engine-update-logs" class="logs-output" style="max-height:220px;"></pre>
+          </div>
+
+          <div class="view-header" style="margin-top:14px;">
+            <div>
+              <h2>Engine Console Logs</h2>
+              <p class="muted">Live stdout/stderr from <code>llama-server.exe</code></p>
+            </div>
+            <button id="btn-refresh-logs" class="btn btn-secondary">Refresh</button>
+          </div>
+          <pre id="logs-output" class="logs-output"></pre>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Session Notes Modal -->
+  <div id="notes-modal" class="preview-modal hidden">
+    <div class="nodes-dialog">
+      <div class="preview-header">
+        <span>Session Memory Notes (.md)</span>
+        <div style="display:flex;gap:8px;">
+          <button id="btn-save-notes" class="btn btn-primary btn-sm">Save Notes</button>
+          <button id="btn-close-notes" class="btn btn-danger btn-sm">Close</button>
+        </div>
+      </div>
+      <div class="nodes-body">
+        <p class="muted" style="margin:0;">These notes are injected automatically into the system prompt so your model keeps long-term memory after context compaction.</p>
+        <textarea id="notes-textarea" rows="16" placeholder="No session notes yet. Click '🗜 Compact' or type notes here..." style="width:100%;font-family:var(--mono);font-size:12.5px;"></textarea>
+      </div>
+    </div>
+  </div>
+
+  <!-- Normy Study Inspector Modal -->
+  <div id="normy-modal" class="preview-modal hidden">
+    <div class="normy-dialog">
+      <div class="preview-header">
+        <span id="normy-modal-title">Study Inspector</span>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <div id="normy-judge-controls" class="normy-judge-controls hidden">
+            <select id="normy-judge-node" title="Judge Rig"></select>
+            <button id="btn-normy-judge" class="btn btn-primary btn-sm">⚖ Auto-Grade Pending</button>
+          </div>
+          <button id="btn-close-normy" class="btn btn-danger btn-sm">Close</button>
+        </div>
+      </div>
+      <div id="normy-modal-body" class="normy-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Manage Rigs Modal -->
+  <div id="nodes-modal" class="preview-modal hidden">
+    <div class="nodes-dialog">
+      <div class="preview-header">
+        <span>Manage Rigs (10GbE / LAN)</span>
+        <div style="display:flex;gap:8px;">
+          <button id="btn-refresh-nodes" class="btn btn-secondary btn-sm">Test / Refresh</button>
+          <button id="btn-close-nodes" class="btn btn-danger btn-sm">Close</button>
+        </div>
+      </div>
+      <div class="nodes-body">
+        <div id="nodes-list" class="nodes-list"></div>
+        <form id="node-form" class="node-form">
+          <input id="node-form-id" type="hidden" />
+          <h4>Add / Edit Rig</h4>
+          <div class="field-row">
+            <label class="field">
+              <span>Rig Name</span>
+              <input id="node-form-name" type="text" placeholder="Xeon Server (6x V100S)" required />
+            </label>
+            <label class="field">
+              <span>Volta Studio URL</span>
+              <input id="node-form-url" type="text" placeholder="http://192.168.1.100:3000" required />
+            </label>
+          </div>
+          <label class="field">
+            <span>Description</span>
+            <input id="node-form-desc" type="text" placeholder="Optional notes..." />
+          </label>
+          <div style="display:flex;gap:8px;">
+            <button type="submit" class="btn btn-primary btn-sm">Save Rig</button>
+            <button type="button" id="btn-node-reset" class="btn btn-secondary btn-sm">Clear</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sandboxed HTML/JS Live Preview Modal -->
+  <div id="preview-modal" class="preview-modal hidden">
+    <div class="preview-dialog">
+      <div class="preview-header">
+        <span id="preview-title">Sandboxed Live Preview</span>
+        <button id="btn-close-preview" class="btn btn-danger btn-sm">Close</button>
+      </div>
+      <iframe id="preview-iframe" sandbox="allow-scripts" class="preview-iframe"></iframe>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

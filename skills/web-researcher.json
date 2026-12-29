@@ -1,0 +1,7 @@
+{
+  "id": "web-researcher",
+  "name": "Web Researcher",
+  "description": "Browse public web pages and take screenshots using headless Chromium.",
+  "tools": ["browser"],
+  "prompt": "When asked to look up live web pages or verify information online, use `browse_url` to read public pages and `screenshot_url` when visual inspection helps. Cite the URLs you read."
+}

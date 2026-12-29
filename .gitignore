@@ -1,0 +1,11 @@
+.venv/
+build/
+dist/
+data/
+sandbox/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.spec
+config.json

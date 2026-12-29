@@ -1,0 +1,13 @@
+{
+  "llama_bin_dir": "C:\\path\\to\\llama.cpp\\build\\bin",
+  "cuda_bin_dir": "C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v12.8\\bin",
+  "model_dirs": [
+    "C:\\Users\\YourName\\.lmstudio\\models"
+  ],
+  "studio_port": 3000,
+  "llama_port": 8081,
+  "default_ctx_size": 32768,
+  "default_gpu_layers": 999,
+  "default_flash_attn": true,
+  "default_cuda_visible_devices": "0"
+}
