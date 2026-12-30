@@ -580,6 +580,10 @@ class SandboxRollbackRequest(BaseModel):
     ref: str
 
 
+class SandboxOpenExplorerRequest(BaseModel):
+    path: str | None = None
+
+
 class ChatStreamRequest(BaseModel):
     messages: list[ChatMessage]
     temperature: float = 0.7
@@ -904,6 +908,24 @@ def diff_sandbox(ref: str = "HEAD~1", path: str | None = None) -> dict[str, Any]
         return sandbox_git.diff_ref(ref, path)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/sandbox/open-explorer")
+def open_sandbox_explorer(req: SandboxOpenExplorerRequest) -> dict[str, Any]:
+    target = SANDBOX_DIR
+    if req.path and req.path.strip():
+        try:
+            candidate = safe_sandbox_path(req.path.strip())
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if candidate.exists():
+            target = candidate
+    if sys.platform == "win32":
+        if target.is_file():
+            subprocess.Popen(["explorer", "/select,", str(target)])
+        else:
+            subprocess.Popen(["explorer", str(target)])
+    return {"opened": str(target)}
 
 
 @app.post("/api/tools/approve")

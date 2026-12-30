@@ -73,6 +73,68 @@ window.openHtmlPreview = (idx) => {
   $("preview-modal").classList.remove("hidden");
 };
 
+window.copyMessageOutput = async (idx, btn) => {
+  const m = state.messages[idx];
+  if (!m) return;
+  const sections = [];
+  if (m.content && m.content.trim()) {
+    sections.push(m.content.trim());
+  }
+  if (m.reasoning && m.reasoning.trim()) {
+    sections.push(`## Thinking\n\n${m.reasoning.trim()}`);
+  }
+  if (m.toolCalls && m.toolCalls.length) {
+    const tcBlocks = m.toolCalls.map((tc, i) => {
+      const argsStr = JSON.stringify(tc.arguments ?? {}, null, 2);
+      const resStr = tc.result !== undefined ? JSON.stringify(tc.result, null, 2) : "(pending)";
+      return `### Tool ${i + 1}: ${tc.name}\n\`\`\`json\n${argsStr}\n\`\`\`\nResult:\n\`\`\`json\n${resStr}\n\`\`\``;
+    });
+    sections.push(`## Tool Calls\n\n${tcBlocks.join("\n\n")}`);
+  }
+  const fullText = sections.join("\n\n---\n\n") || "(empty output)";
+  try {
+    await navigator.clipboard.writeText(fullText);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = fullText;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  if (btn) {
+    const prev = btn.textContent;
+    btn.textContent = "✓ Copied!";
+    setTimeout(() => {
+      btn.textContent = prev;
+    }, 1500);
+  }
+};
+
+window.openMessageInExplorer = async (idx) => {
+  const m = state.messages[idx];
+  let targetPath = "";
+  if (m && m.toolCalls && m.toolCalls.length) {
+    for (let i = m.toolCalls.length - 1; i >= 0; i--) {
+      const tc = m.toolCalls[i];
+      if (tc.result && typeof tc.result === "object" && tc.result.written) {
+        targetPath = String(tc.result.written);
+        break;
+      }
+    }
+  }
+  try {
+    await api("/api/sandbox/open-explorer", {
+      method: "POST",
+      body: JSON.stringify({ path: targetPath || null }),
+    });
+  } catch (err) {
+    alert(`Failed to open Explorer: ${err.message}`);
+  }
+};
+
 window.openSandboxPreview = (url) => {
   $("preview-title").textContent = `Sandbox Preview: ${url}`;
   const frame = $("preview-iframe");
@@ -617,7 +679,7 @@ function renderMessages(forceScrollBottom = false) {
       </div>`;
   } else {
     bodyHtml = state.messages
-      .map((m) => {
+      .map((m, idx) => {
         const statsHtml = m.stats
           ? `<span class="msg-stats">${m.stats.tok_per_sec} tok/s · TTFT ${m.stats.ttft_ms}ms</span>`
           : "";
@@ -670,19 +732,29 @@ function renderMessages(forceScrollBottom = false) {
             : "";
 
         const footerHtml =
-          m.role === "assistant" && (m.stats || m.liveStats)
+          m.role === "assistant"
             ? (() => {
                 const s = m.stats || m.liveStats;
-                const parts = [`<span class="tps-badge">⚡ ${s.tok_per_sec ?? 0} tok/s</span>`];
-                if (s.completion_tokens != null) parts.push(`<span>${s.completion_tokens} tok</span>`);
-                if (s.ttft_ms != null) parts.push(`<span>TTFT ${s.ttft_ms}ms</span>`);
-                if (s.prompt_tokens) parts.push(`<span>Prompt ${s.prompt_tokens} tok</span>`);
-                if (s.draft_n > 0) {
-                  parts.push(
-                    `<span>Draft: ${s.draft_accepted}/${s.draft_n} (${s.draft_accept_pct}% · ${s.draft_rejected} rejected)</span>`
-                  );
+                const parts = [];
+                if (s) {
+                  parts.push(`<span class="tps-badge">⚡ ${s.tok_per_sec ?? 0} tok/s</span>`);
+                  if (s.completion_tokens != null) parts.push(`<span>${s.completion_tokens} tok</span>`);
+                  if (s.ttft_ms != null) parts.push(`<span>TTFT ${s.ttft_ms}ms</span>`);
+                  if (s.prompt_tokens) parts.push(`<span>Prompt ${s.prompt_tokens} tok</span>`);
+                  if (s.draft_n > 0) {
+                    parts.push(
+                      `<span>Draft: ${s.draft_accepted}/${s.draft_n} (${s.draft_accept_pct}% · ${s.draft_rejected} rejected)</span>`
+                    );
+                  }
                 }
-                return `<div class="msg-footer">${parts.join("")}</div>`;
+                return `
+                  <div class="msg-footer">
+                    <div class="msg-footer-stats">${parts.join("")}</div>
+                    <div class="msg-footer-actions">
+                      <button class="btn btn-secondary btn-xs" type="button" onclick="copyMessageOutput(${idx}, this)" title="Copy full output (reasoning, tools, and response)">📋 Copy</button>
+                      <button class="btn btn-secondary btn-xs" type="button" onclick="openMessageInExplorer(${idx})" title="Open sandbox file or folder in Explorer">📂 Explorer</button>
+                    </div>
+                  </div>`;
               })()
             : "";
 
