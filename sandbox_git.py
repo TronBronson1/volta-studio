@@ -109,15 +109,15 @@ def post_modify_commit(rel_path: str, source: str = "agent") -> dict[str, Any]:
     return checkpoint(f"[edit] {source} updated {rel_path}")
 
 
-def _sorted_green_tags() -> list[str]:
+def _sorted_tags(prefix: str) -> list[str]:
     ensure_git_repo()
-    proc = _run_git(["tag", "-l", "green-*"], check=False)
+    proc = _run_git(["tag", "-l", f"{prefix}-*"], check=False)
     if proc.returncode != 0:
         return []
     tags = [t.strip() for t in proc.stdout.splitlines() if t.strip()]
 
     def _tag_num(t: str) -> tuple[int, str]:
-        m = re.match(r"^green-(\d+)$", t)
+        m = re.match(rf"^{re.escape(prefix)}-(\d+)$", t)
         return (int(m.group(1)) if m else 0, t)
 
     tags.sort(key=_tag_num)
@@ -125,46 +125,69 @@ def _sorted_green_tags() -> list[str]:
 
 
 def get_latest_green_tag() -> str | None:
-    tags = _sorted_green_tags()
+    tags = _sorted_tags("green")
     return tags[-1] if tags else None
 
 
-def mark_known_good(reason: str = "verified run") -> dict[str, Any]:
-    """Commit any dirty state and tag HEAD as the next green-<n> known-good checkpoint."""
+def get_latest_bootable_tag() -> str | None:
+    tags = _sorted_tags("bootable")
+    return tags[-1] if tags else None
+
+
+def _tag_head(prefix: str, commit_prefix: str, reason: str) -> dict[str, Any]:
     ensure_git_repo()
-    checkpoint(f"[green] {reason}")
+    checkpoint(f"[{commit_prefix}] {reason}")
     head_sha = _head_short_sha()
     if not head_sha:
         return {"tag": None, "sha": None, "message": reason}
 
-    existing_proc = _run_git(["tag", "--points-at", "HEAD", "green-*"], check=False)
+    existing_proc = _run_git(["tag", "--points-at", "HEAD", f"{prefix}-*"], check=False)
     existing_tags = [t.strip() for t in existing_proc.stdout.splitlines() if t.strip()]
     if existing_tags:
         existing_tags.sort()
         return {"tag": existing_tags[-1], "sha": head_sha, "message": reason, "reused": True}
 
-    tags = _sorted_green_tags()
+    tags = _sorted_tags(prefix)
     max_n = 0
     for t in tags:
-        m = re.match(r"^green-(\d+)$", t)
+        m = re.match(rf"^{re.escape(prefix)}-(\d+)$", t)
         if m:
             max_n = max(max_n, int(m.group(1)))
-    next_tag = f"green-{max_n + 1}"
+    next_tag = f"{prefix}-{max_n + 1}"
     _run_git(["tag", next_tag])
     return {"tag": next_tag, "sha": head_sha, "message": reason, "reused": False}
 
 
+def mark_known_good(reason: str = "verified run") -> dict[str, Any]:
+    """Commit any dirty state and tag HEAD as the next green-<n> known-good checkpoint."""
+    return _tag_head("green", "green", reason)
+
+
+def mark_bootable(reason: str = "run_python exit 0") -> dict[str, Any]:
+    """Commit any dirty state and tag HEAD as the next bootable-<n> checkpoint."""
+    return _tag_head("bootable", "bootable", reason)
+
+
 def list_history(limit: int = 25) -> dict[str, Any]:
-    """Return recent sandbox commits, green tags, and HEAD."""
+    """Return recent sandbox commits, green/bootable tags, and HEAD."""
     ensure_git_repo()
     head_sha = _head_short_sha()
-    green_tags = _sorted_green_tags()
+    green_tags = _sorted_tags("green")
+    bootable_tags = _sorted_tags("bootable")
     latest_green = green_tags[-1] if green_tags else None
+    latest_bootable = bootable_tags[-1] if bootable_tags else None
     if not head_sha:
-        return {"head": None, "latest_green": None, "green_tags": [], "commits": []}
+        return {
+            "head": None,
+            "latest_green": None,
+            "latest_bootable": None,
+            "green_tags": [],
+            "bootable_tags": [],
+            "commits": [],
+        }
 
     tag_map: dict[str, list[str]] = {}
-    for t in green_tags:
+    for t in green_tags + bootable_tags:
         sha_p = _run_git(["rev-parse", "--short", t], check=False)
         if sha_p.returncode == 0:
             s = sha_p.stdout.strip()
@@ -193,7 +216,9 @@ def list_history(limit: int = 25) -> dict[str, Any]:
     return {
         "head": head_sha,
         "latest_green": latest_green,
+        "latest_bootable": latest_bootable,
         "green_tags": green_tags,
+        "bootable_tags": bootable_tags,
         "commits": commits,
     }
 
@@ -251,14 +276,48 @@ def rollback(ref: str) -> dict[str, Any]:
     }
 
 
+def clean_workspace() -> dict[str, Any]:
+    """Backup current sandbox state to Git and clear files for a fresh run."""
+    import shutil
+
+    ensure_git_repo()
+    checkpoint("[pre-clean] backup before cleaning sandbox")
+    removed = 0
+    for item in list(SANDBOX_DIR.iterdir()):
+        if item.name in (".git", "_runs", ".gitignore"):
+            continue
+        if item.is_dir():
+            shutil.rmtree(item, ignore_errors=True)
+            removed += 1
+        else:
+            item.unlink(missing_ok=True)
+            removed += 1
+    _ensure_gitignore()
+    res = checkpoint("[clean] fresh workspace")
+    return {"cleaned_entries": removed, "sha": res.get("sha")}
+
+
 def get_compaction_summary(limit: int = 10) -> str:
-    """Return a compact Markdown summary of sandbox git history for Auto-Compact notes."""
+    """Return a compact machine-measured state + git history section for Auto-Compact notes."""
+    import json as _json
+
     hist = list_history(limit=limit)
     if not hist["commits"]:
         return ""
+    ls_p = _run_git(["ls-files"], check=False)
+    tracked = [f for f in ls_p.stdout.splitlines() if f.strip() and f.strip() != ".gitignore"] if ls_p.returncode == 0 else []
+    state_obj = {
+        "head": hist["head"],
+        "latest_green": hist.get("latest_green"),
+        "latest_bootable": hist.get("latest_bootable"),
+        "tracked_file_count": len(tracked),
+        "tracked_files": tracked[:15],
+    }
     lines = [
         "## Sandbox Git History (Ground Truth)",
-        f"- **HEAD:** `{hist['head']}` | **Latest Known-Good:** `{hist['latest_green'] or 'none'}`",
+        "```json",
+        _json.dumps(state_obj, indent=2),
+        "```",
     ]
     for c in hist["commits"]:
         tag_str = f" `[{', '.join(c['tags'])}]`" if c["tags"] else ""

@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 import sandbox_git
 from engine_updater import EngineUpdater
+from harness import RunController
 from hf_manager import DownloadManager, list_hf_gguf_files, search_hf_models
 from normy_bench import (
     PACKS as NORMY_PACKS,
@@ -902,6 +903,11 @@ def rollback_sandbox(req: SandboxRollbackRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/sandbox/clean")
+def clean_sandbox() -> dict[str, Any]:
+    return sandbox_git.clean_workspace()
+
+
 @app.get("/api/sandbox/diff")
 def diff_sandbox(ref: str = "HEAD~1", path: str | None = None) -> dict[str, Any]:
     try:
@@ -1006,10 +1012,11 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
         last_prompt_tokens = 0
         last_total_tokens = 0
         final_timings: dict[str, Any] | None = None
+        controller = RunController()
 
         try:
             async with httpx.AsyncClient(timeout=None) as client:
-                for _round in range(20):
+                for _round in range(controller.hard_cap):
                     payload: dict[str, Any] = {
                         "messages": messages,
                         "temperature": req.temperature,
@@ -1031,6 +1038,7 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
                     tool_calls_acc: dict[int, dict[str, Any]] = {}
                     round_tokens = 0
                     round_usage: dict[str, Any] | None = None
+                    runaway_aborted = False
 
                     async with client.stream("POST", llama_url, json=payload) as resp:
                         if resp.status_code != 200:
@@ -1068,6 +1076,10 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
                                 round_tokens += 1
                                 assistant_content += content
                                 yield f"data: {json.dumps({'type': 'delta', 'content': content, 'reasoning': reasoning})}\n\n"
+                                if round_tokens >= controller.max_turn_tokens and not tool_calls_acc:
+                                    runaway_aborted = True
+                                    yield f"data: {json.dumps({'type': 'harness', 'kind': 'runaway_turn', 'message': f'Interrupted runaway turn ({round_tokens} tokens without a tool call).'})}\n\n"
+                                    break
 
                             for tc in delta.get("tool_calls") or []:
                                 idx = tc.get("index", 0)
@@ -1094,7 +1106,7 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
                         if round_usage.get("total_tokens") is not None:
                             last_total_tokens = int(round_usage["total_tokens"])
 
-                    if not tool_calls_acc:
+                    if runaway_aborted or not tool_calls_acc:
                         break
 
                     ordered_calls = [tool_calls_acc[k] for k in sorted(tool_calls_acc)]
@@ -1106,7 +1118,18 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
                         }
                     )
 
+                    stop_loop = False
                     for tc in ordered_calls:
+                        if not controller.can_dispatch_more():
+                            allowed, b_evt = controller.check_block_boundary()
+                            if b_evt:
+                                yield f"data: {json.dumps({'type': 'harness', 'kind': b_evt['kind'], 'message': b_evt['message']})}\n\n"
+                                if b_evt.get("system_injection"):
+                                    messages.append({"role": "system", "content": b_evt["system_injection"]})
+                            if not allowed:
+                                stop_loop = True
+                                break
+
                         call_id = tc["id"]
                         fn_name = tc["function"]["name"]
                         raw_args = tc["function"]["arguments"]
@@ -1151,6 +1174,22 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
                             }
                         )
 
+                        directive = controller.record_tool_result(fn_name, parsed_args, result)
+                        if directive:
+                            yield f"data: {json.dumps({'type': 'harness', 'kind': directive['kind'], 'message': directive['message']})}\n\n"
+                            messages.append({"role": "system", "content": directive["system_injection"]})
+
+                    if stop_loop:
+                        break
+                    if controller.dispatched >= controller.allowance:
+                        allowed, b_evt = controller.check_block_boundary()
+                        if b_evt:
+                            yield f"data: {json.dumps({'type': 'harness', 'kind': b_evt['kind'], 'message': b_evt['message']})}\n\n"
+                            if b_evt.get("system_injection"):
+                                messages.append({"role": "system", "content": b_evt["system_injection"]})
+                        if not allowed:
+                            break
+
             t_end = time.perf_counter()
             ttft_ms = round(((t_first_token or t_end) - t_start) * 1000)
             gen_elapsed = max(t_end - (t_first_token or t_start), 1e-6)
@@ -1166,6 +1205,7 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
                 "prompt_tokens": last_prompt_tokens,
                 "total_tokens": last_total_tokens or (last_prompt_tokens + total_completion_tokens),
                 "ctx_size": engine.params.get("ctx_size"),
+                "harness": controller.summary_dict(),
             }
             if final_timings and final_timings.get("draft_n"):
                 draft_n = int(final_timings["draft_n"])

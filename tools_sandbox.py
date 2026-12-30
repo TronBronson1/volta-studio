@@ -219,6 +219,7 @@ def validate_public_url(url: str) -> str:
 
 
 def _run_python_sync(code: str, python_exe: str) -> dict[str, Any]:
+    sandbox_git.checkpoint("[pre-run] before run_python")
     runs_dir = SANDBOX_DIR / "_runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     script_path = runs_dir / f"run_{uuid.uuid4().hex[:10]}.py"
@@ -233,6 +234,7 @@ def _run_python_sync(code: str, python_exe: str) -> dict[str, Any]:
             errors="replace",
             timeout=10,
         )
+        sandbox_git.checkpoint("[post-run] run_python modified files")
         output = (proc.stdout or "") + (f"\n[stderr]\n{proc.stderr}" if proc.stderr else "")
         res: dict[str, Any] = {
             "exit_code": proc.returncode,
@@ -241,14 +243,14 @@ def _run_python_sync(code: str, python_exe: str) -> dict[str, Any]:
         if proc.returncode == 0:
             hist = sandbox_git.list_history(limit=1)
             if hist.get("commits"):
-                g = sandbox_git.mark_known_good("run_python passed")
-                if g.get("tag"):
-                    res["green_tag"] = g["tag"]
+                b = sandbox_git.mark_bootable("run_python passed")
+                if b.get("tag"):
+                    res["bootable_tag"] = b["tag"]
         else:
-            latest = sandbox_git.get_latest_green_tag()
+            latest = sandbox_git.get_latest_green_tag() or sandbox_git.get_latest_bootable_tag()
             if latest:
                 res["regression_hint"] = (
-                    f"Last known-good build is {latest}. Use sandbox_diff or sandbox_rollback to inspect/recover."
+                    f"Last known-good/bootable build is {latest}. Use sandbox_diff or sandbox_rollback to inspect/recover."
                 )
         return res
     except subprocess.TimeoutExpired:

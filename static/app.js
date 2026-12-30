@@ -731,6 +731,16 @@ function renderMessages(forceScrollBottom = false) {
                 .join("")}</div>`
             : "";
 
+        const harnessHtml =
+          m.harnessEvents && m.harnessEvents.length
+            ? `<div class="harness-events">${m.harnessEvents
+                .map(
+                  (he) =>
+                    `<span class="harness-pill ${he.kind === "block_granted" ? "good" : ""}">🛡 ${escapeHtml(he.message)}</span>`
+                )
+                .join("")}</div>`
+            : "";
+
         const footerHtml =
           m.role === "assistant"
             ? (() => {
@@ -745,6 +755,10 @@ function renderMessages(forceScrollBottom = false) {
                     parts.push(
                       `<span>Draft: ${s.draft_accepted}/${s.draft_n} (${s.draft_accept_pct}% · ${s.draft_rejected} rejected)</span>`
                     );
+                  }
+                  if (s.harness && s.harness.dispatched > 0) {
+                    const sup = s.harness.supervisor_interventions > 0 ? ` · 🛡 ${s.harness.supervisor_interventions}` : "";
+                    parts.push(`<span>Calls: ${s.harness.dispatched}/${s.harness.allowance}${sup}</span>`);
                   }
                 }
                 return `
@@ -768,6 +782,7 @@ function renderMessages(forceScrollBottom = false) {
             ${imagesHtml}
             ${reasoningHtml}
             ${toolsHtml}
+            ${harnessHtml}
             <div class="msg-body">${renderMarkdown(m.content || "")}</div>
             ${footerHtml}
           </div>`;
@@ -946,7 +961,7 @@ async function loadCheckpoints() {
   statusEl.textContent = "Loading sandbox git history...";
   try {
     const data = await api("/api/sandbox/history?limit=25");
-    statusEl.textContent = `HEAD: ${data.head || "none"}  ·  Latest Known-Good: ${data.latest_green || "none"}`;
+    statusEl.textContent = `HEAD: ${data.head || "none"}  ·  Bootable: ${data.latest_bootable || "none"}  ·  Green: ${data.latest_green || "none"}`;
     const commits = data.commits || [];
     if (!commits.length) {
       listEl.innerHTML = `<p class="muted">No sandbox commits yet. Write or upload a file to start tracking.</p>`;
@@ -955,7 +970,7 @@ async function loadCheckpoints() {
     listEl.innerHTML = commits
       .map((c) => {
         const tags = (c.tags || [])
-          .map((t) => `<span class="green-pill">${escapeHtml(t)}</span>`)
+          .map((t) => `<span class="${t.startsWith("bootable-") ? "bootable-pill" : "green-pill"}">${escapeHtml(t)}</span>`)
           .join("");
         const ref = c.tags && c.tags.length ? c.tags[0] : c.sha;
         return `
@@ -1032,6 +1047,11 @@ $("btn-mark-green")?.addEventListener("click", async () => {
   });
   await loadCheckpoints();
 });
+$("btn-clean-sandbox")?.addEventListener("click", async () => {
+  if (!confirm("Backup current sandbox files to Git and clear the workspace for a fresh run?")) return;
+  await api("/api/sandbox/clean", { method: "POST" });
+  await loadCheckpoints();
+});
 
 async function saveCurrentChat() {
   if (!state.messages.length) return;
@@ -1092,7 +1112,7 @@ async function sendMessage() {
   }
 
   state.messages.push({ role: "user", content: text, images, files: uploadedFiles });
-  const assistantMsg = { role: "assistant", content: "", reasoning: "", toolCalls: [], stats: null };
+  const assistantMsg = { role: "assistant", content: "", reasoning: "", toolCalls: [], harnessEvents: [], stats: null };
   state.messages.push(assistantMsg);
   renderMessages(true);
 
@@ -1182,6 +1202,9 @@ async function sendMessage() {
             tc.image_url = evt.image_url;
             tc.preview_url = evt.preview_url;
           }
+          renderMessages();
+        } else if (evt.type === "harness") {
+          assistantMsg.harnessEvents.push({ kind: evt.kind, message: evt.message });
           renderMessages();
         } else if (evt.type === "stats") {
           delete assistantMsg.liveStats;
