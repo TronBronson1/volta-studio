@@ -102,6 +102,7 @@
                 <button id="btn-open-notes" class="btn btn-secondary btn-xs" type="button" title="View or edit Session Notes">📝 Notes</button>
                 <button id="btn-open-checkpoints" class="btn btn-secondary btn-xs" type="button" title="Sandbox Git Checkpoints & Rollback">↺ Checkpoints</button>
                 <button id="btn-open-bible" class="btn btn-secondary btn-xs" type="button" title="View auto-generated Project Map and edit Handover">📖 Bible</button>
+                <button id="btn-export-chat-json" class="btn btn-secondary btn-xs" type="button" title="Download full native session JSON with telemetry">⬇ Export JSON</button>
               </div>
 
               <div class="chat-composer" id="chat-composer">
@@ -285,6 +286,10 @@
                     <option value="ask">Ask</option>
                     <option value="auto">Auto</option>
                   </select>
+                </label>
+                <label class="tool-row">
+                  <span>Max Tool Calls</span>
+                  <input id="ctrl-max-tool-calls" type="number" value="40" min="10" max="200" step="10" style="width:72px;" />
                 </label>
               </div>
 

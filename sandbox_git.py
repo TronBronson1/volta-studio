@@ -150,6 +150,20 @@ def get_latest_bootable_tag() -> str | None:
     return tags[-1] if tags else None
 
 
+def has_changes_since_bootable() -> bool:
+    """Return True if HEAD differs from the latest bootable-* tag (or no bootable tag exists)."""
+    head = _head_short_sha()
+    if not head:
+        return False
+    latest = get_latest_bootable_tag()
+    if not latest:
+        return True
+    tag_p = _run_git(["rev-parse", "--short", latest], check=False)
+    if tag_p.returncode != 0:
+        return True
+    return tag_p.stdout.strip() != head
+
+
 def _tag_head(prefix: str, commit_prefix: str, reason: str) -> dict[str, Any]:
     ensure_git_repo()
     checkpoint(f"[{commit_prefix}] {reason}")

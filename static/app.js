@@ -1096,6 +1096,24 @@ $("btn-save-bible")?.addEventListener("click", async () => {
   await loadBible();
 });
 
+$("btn-export-chat-json")?.addEventListener("click", () => {
+  const payload = {
+    id: state.activeChatId || "live",
+    title: (state.messages.find((m) => m.role === "user")?.content || "Volta Session").slice(0, 60),
+    exported_at: new Date().toISOString(),
+    model: state.engineStatus?.model?.name || $("ctrl-model-select")?.value || null,
+    session_notes: state.sessionNotes || "",
+    messages: state.messages,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `volta_session_${state.activeChatId || "live"}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
 async function saveCurrentChat() {
   if (!state.messages.length) return;
   const firstUser = state.messages.find((m) => m.role === "user")?.content || "New Chat";
@@ -1189,6 +1207,7 @@ async function sendMessage() {
         reasoning_effort: $("ctrl-effort").value,
         tool_modes: getToolModes(),
         active_skills: getActiveSkills(),
+        max_tool_calls: Number($("ctrl-max-tool-calls")?.value || 40),
       }),
     });
 

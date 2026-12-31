@@ -16,15 +16,16 @@ class RunController:
         rewrite_trigger: int = 3,
     ) -> None:
         self.block_size = block_size
-        self.hard_cap = hard_cap
+        self.hard_cap = max(10, min(int(hard_cap), 200))
         self.max_turn_tokens = max_turn_tokens
         self.rewrite_trigger = rewrite_trigger
 
-        self.allowance = block_size
+        self.allowance = min(block_size, self.hard_cap)
         self.dispatched = 0
         self.writes_since_test: dict[str, int] = {}
         self.total_writes: dict[str, int] = {}
         self.progress_in_block = False
+        self.progress_evidence: list[str] = []
         self.blocks_without_progress = 0
         self.last_error_sig: str | None = None
         self.last_test_status: str | None = None
@@ -46,6 +47,7 @@ class RunController:
             self.writes_since_test[path] = self.writes_since_test.get(path, 0) + 1
             if self.total_writes[path] == 1:
                 self.progress_in_block = True
+                self.progress_evidence.append(f"created {path}")
             if self.writes_since_test[path] >= self.rewrite_trigger:
                 self.supervisor_interventions += 1
                 self.writes_since_test[path] = 0
@@ -72,10 +74,20 @@ class RunController:
                 sig = str(result.get("error") or result.get("output") or "")[:240].strip()
                 if sig != self.last_error_sig:
                     self.progress_in_block = True
+                    self.progress_evidence.append(f"isolated new error in {fn_name}")
                 self.last_error_sig = sig
                 self.last_test_status = "fail"
             else:
-                self.progress_in_block = True
+                out_str = str(result.get("output") or "").strip()
+                is_trivial_poll = (
+                    fn_name == "run_python"
+                    and not result.get("bootable_tag")
+                    and (out_str in ("(no output)", "True", "") or out_str.startswith("pid "))
+                )
+                if not is_trivial_poll:
+                    self.progress_in_block = True
+                    tag = result.get("bootable_tag") or "ok"
+                    self.progress_evidence.append(f"{fn_name} passed ({tag})")
                 self.last_error_sig = None
                 self.last_test_status = "pass"
 
@@ -97,9 +109,13 @@ class RunController:
             self.allowance = min(self.hard_cap, self.allowance + self.block_size)
             self.progress_in_block = False
             self.blocks_without_progress = 0
+            unique_ev = list(dict.fromkeys(self.progress_evidence))
+            reason = "; ".join(unique_ev[-3:]) or "verified progress"
+            self.progress_evidence.clear()
             evt = {
                 "kind": "block_granted",
-                "message": f"Progress verified — earned +{self.block_size} calls (budget {self.allowance}/{self.hard_cap}).",
+                "evidence": reason,
+                "message": f"Earned +{self.block_size} calls ({self.allowance}/{self.hard_cap}): {reason}.",
             }
             self.events.append(evt)
             return True, evt

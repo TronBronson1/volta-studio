@@ -7,6 +7,7 @@ import json
 import socket
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -45,11 +46,15 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "function",
         "function": {
             "name": "run_python",
-            "description": "Execute a short Python script inside the isolated sandbox directory (10s timeout).",
+            "description": "Execute a Python script inside the isolated workspace directory (default 15s timeout, up to 120s for Playwright/soak tests).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "code": {"type": "string", "description": "Python source code to execute."}
+                    "code": {"type": "string", "description": "Python source code to execute."},
+                    "timeout": {
+                        "type": "integer",
+                        "description": "Optional timeout in seconds (default 15, max 120).",
+                    },
                 },
                 "required": ["code"],
             },
@@ -220,13 +225,16 @@ def validate_public_url(url: str) -> str:
     return parsed.geturl()
 
 
-def _run_python_sync(code: str, python_exe: str) -> dict[str, Any]:
+def _run_python_sync(code: str, python_exe: str, timeout: int = 15) -> dict[str, Any]:
     root = sandbox_git.get_workspace_dir()
     sandbox_git.checkpoint("[pre-run] before run_python")
     runs_dir = root / "_runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     script_path = runs_dir / f"run_{uuid.uuid4().hex[:10]}.py"
     script_path.write_text(code, encoding="utf-8")
+    clamped_timeout = max(5, min(int(timeout or 15), 120))
+    no_win = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    t0 = time.perf_counter()
     try:
         proc = subprocess.run(
             [python_exe, "-I", str(script_path)],
@@ -235,18 +243,22 @@ def _run_python_sync(code: str, python_exe: str) -> dict[str, Any]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=10,
+            timeout=clamped_timeout,
+            creationflags=no_win,
         )
+        duration_ms = round((time.perf_counter() - t0) * 1000)
         sandbox_git.checkpoint("[post-run] run_python modified files")
         project_bible.refresh_map()
+        head_sha = sandbox_git.list_history(limit=1).get("head")
         output = (proc.stdout or "") + (f"\n[stderr]\n{proc.stderr}" if proc.stderr else "")
         res: dict[str, Any] = {
             "exit_code": proc.returncode,
+            "duration_ms": duration_ms,
+            "git_head": head_sha,
             "output": output[:8000] or "(no output)",
         }
         if proc.returncode == 0:
-            hist = sandbox_git.list_history(limit=1)
-            if hist.get("commits"):
+            if sandbox_git.has_changes_since_bootable():
                 b = sandbox_git.mark_bootable("run_python passed")
                 if b.get("tag"):
                     res["bootable_tag"] = b["tag"]
@@ -258,7 +270,12 @@ def _run_python_sync(code: str, python_exe: str) -> dict[str, Any]:
                 )
         return res
     except subprocess.TimeoutExpired:
-        return {"error": "Execution timed out after 10 seconds."}
+        duration_ms = round((time.perf_counter() - t0) * 1000)
+        return {
+            "error": f"Execution timed out after {clamped_timeout} seconds.",
+            "duration_ms": duration_ms,
+            "git_head": sandbox_git.list_history(limit=1).get("head"),
+        }
     finally:
         try:
             script_path.unlink(missing_ok=True)
@@ -379,7 +396,11 @@ async def execute_tool(name: str, args: dict[str, Any], python_exe: str) -> dict
     """Dispatch a single contained tool call and return a JSON-serializable result dict."""
     try:
         if name == "run_python":
-            return _run_python_sync(str(args.get("code", "")), python_exe)
+            return _run_python_sync(
+                str(args.get("code", "")),
+                python_exe,
+                timeout=int(args.get("timeout", 15)),
+            )
         if name == "sandbox_list":
             return _sandbox_list_sync(str(args.get("subdir", "")))
         if name == "sandbox_read":

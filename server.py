@@ -612,6 +612,7 @@ class ChatStreamRequest(BaseModel):
     reasoning_effort: str = "default"
     tool_modes: dict[str, str] = Field(default_factory=dict)
     active_skills: list[str] = Field(default_factory=list)
+    max_tool_calls: int = 40
 
 
 class CompactRequest(BaseModel):
@@ -1090,14 +1091,18 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
         t_start = time.perf_counter()
         t_first_token: float | None = None
         total_completion_tokens = 0
+        cumulative_prompt_tokens = 0
         last_prompt_tokens = 0
         last_total_tokens = 0
+        rounds_telemetry: list[dict[str, Any]] = []
         final_timings: dict[str, Any] | None = None
-        controller = RunController()
+        controller = RunController(hard_cap=req.max_tool_calls)
+        budget_exhausted_report = False
 
         try:
             async with httpx.AsyncClient(timeout=None) as client:
                 for _round in range(controller.hard_cap):
+                    t_round = time.perf_counter()
                     payload: dict[str, Any] = {
                         "messages": messages,
                         "temperature": req.temperature,
@@ -1180,12 +1185,23 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
                                 if fn.get("arguments"):
                                     entry["function"]["arguments"] += fn["arguments"]
 
-                    total_completion_tokens += (round_usage or {}).get("completion_tokens") or round_tokens
+                    round_comp = (round_usage or {}).get("completion_tokens") or round_tokens
+                    total_completion_tokens += round_comp
+                    round_prompt = int((round_usage or {}).get("prompt_tokens") or 0)
+                    cumulative_prompt_tokens += round_prompt
                     if round_usage:
                         if round_usage.get("prompt_tokens") is not None:
                             last_prompt_tokens = int(round_usage["prompt_tokens"])
                         if round_usage.get("total_tokens") is not None:
                             last_total_tokens = int(round_usage["total_tokens"])
+                    rounds_telemetry.append(
+                        {
+                            "round": _round + 1,
+                            "prompt_tokens": round_prompt,
+                            "completion_tokens": round_comp,
+                            "duration_ms": round((time.perf_counter() - t_round) * 1000),
+                        }
+                    )
 
                     if runaway_aborted or not tool_calls_acc:
                         break
@@ -1209,6 +1225,7 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
                                     messages.append({"role": "system", "content": b_evt["system_injection"]})
                             if not allowed:
                                 stop_loop = True
+                                budget_exhausted_report = True
                                 break
 
                         call_id = tc["id"]
@@ -1269,7 +1286,77 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
                             if b_evt.get("system_injection"):
                                 messages.append({"role": "system", "content": b_evt["system_injection"]})
                         if not allowed:
+                            budget_exhausted_report = True
                             break
+
+                if budget_exhausted_report:
+                    t_round = time.perf_counter()
+                    messages.append(
+                        {
+                            "role": "system",
+                            "content": "[HARNESS] Tool call budget reached. Do not call any tools. Write a concise final report summarizing what changed, test results, and what remains.",
+                        }
+                    )
+                    rep_payload: dict[str, Any] = {
+                        "messages": messages,
+                        "temperature": req.temperature,
+                        "max_tokens": min(req.max_tokens, 2048),
+                        "stream": True,
+                        "stream_options": {"include_usage": True},
+                    }
+                    if req.think_mode == "off":
+                        rep_payload["reasoning_effort"] = "none"
+                    else:
+                        if req.think_mode == "on":
+                            rep_payload["chat_template_kwargs"] = {"enable_thinking": True}
+                        if req.reasoning_effort and req.reasoning_effort != "default":
+                            rep_payload["reasoning_effort"] = req.reasoning_effort
+
+                    rep_tokens = 0
+                    rep_usage: dict[str, Any] | None = None
+                    async with client.stream("POST", llama_url, json=rep_payload) as resp:
+                        if resp.status_code == 200:
+                            async for raw_line in resp.aiter_lines():
+                                if not raw_line or not raw_line.startswith("data: "):
+                                    continue
+                                data_str = raw_line[6:].strip()
+                                if data_str == "[DONE]":
+                                    break
+                                try:
+                                    chunk = json.loads(data_str)
+                                except json.JSONDecodeError:
+                                    continue
+                                if chunk.get("usage"):
+                                    rep_usage = chunk["usage"]
+                                if chunk.get("timings"):
+                                    final_timings = chunk["timings"]
+                                choices = chunk.get("choices") or []
+                                if not choices:
+                                    continue
+                                delta = choices[0].get("delta") or {}
+                                content = delta.get("content") or ""
+                                reasoning = delta.get("reasoning_content") or ""
+                                if content or reasoning:
+                                    rep_tokens += 1
+                                    yield f"data: {json.dumps({'type': 'delta', 'content': content, 'reasoning': reasoning})}\n\n"
+                    rep_comp = (rep_usage or {}).get("completion_tokens") or rep_tokens
+                    total_completion_tokens += rep_comp
+                    rep_prompt = int((rep_usage or {}).get("prompt_tokens") or 0)
+                    cumulative_prompt_tokens += rep_prompt
+                    if rep_usage:
+                        if rep_usage.get("prompt_tokens") is not None:
+                            last_prompt_tokens = int(rep_usage["prompt_tokens"])
+                        if rep_usage.get("total_tokens") is not None:
+                            last_total_tokens = int(rep_usage["total_tokens"])
+                    rounds_telemetry.append(
+                        {
+                            "round": len(rounds_telemetry) + 1,
+                            "final_report": True,
+                            "prompt_tokens": rep_prompt,
+                            "completion_tokens": rep_comp,
+                            "duration_ms": round((time.perf_counter() - t_round) * 1000),
+                        }
+                    )
 
             t_end = time.perf_counter()
             ttft_ms = round(((t_first_token or t_end) - t_start) * 1000)
@@ -1284,8 +1371,10 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
                 "ttft_ms": ttft_ms,
                 "completion_tokens": total_completion_tokens,
                 "prompt_tokens": last_prompt_tokens,
+                "cumulative_prompt_tokens": cumulative_prompt_tokens,
                 "total_tokens": last_total_tokens or (last_prompt_tokens + total_completion_tokens),
                 "ctx_size": engine.params.get("ctx_size"),
+                "rounds": rounds_telemetry,
                 "harness": controller.summary_dict(),
             }
             if final_timings and final_timings.get("draft_n"):
