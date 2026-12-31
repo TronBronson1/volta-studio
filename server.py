@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import project_bible
 import sandbox_git
 from engine_updater import EngineUpdater
 from harness import RunController
@@ -585,6 +586,10 @@ class SandboxOpenExplorerRequest(BaseModel):
     path: str | None = None
 
 
+class BibleHandoverRequest(BaseModel):
+    handover: str = ""
+
+
 class ChatStreamRequest(BaseModel):
     messages: list[ChatMessage]
     temperature: float = 0.7
@@ -872,6 +877,8 @@ def upload_sandbox_file(req: SandboxUploadRequest) -> dict[str, Any]:
     sandbox_git.pre_modify_checkpoint(rel, req.content)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(req.content, encoding="utf-8")
+    if not rel.startswith(".volta/"):
+        project_bible.refresh_map()
     post = sandbox_git.post_modify_commit(rel, source="user_upload")
     preview_url = f"/api/sandbox-file/{rel}" if target.suffix.lower() in (".html", ".htm") else None
     return {
@@ -932,6 +939,21 @@ def open_sandbox_explorer(req: SandboxOpenExplorerRequest) -> dict[str, Any]:
         else:
             subprocess.Popen(["explorer", str(target)])
     return {"opened": str(target)}
+
+
+@app.get("/api/sandbox/bible")
+def get_sandbox_bible() -> dict[str, Any]:
+    return project_bible.read_bible()
+
+
+@app.post("/api/sandbox/bible/refresh")
+def refresh_sandbox_bible() -> dict[str, Any]:
+    return project_bible.refresh_map()
+
+
+@app.post("/api/sandbox/bible/handover")
+def save_sandbox_handover(req: BibleHandoverRequest) -> dict[str, Any]:
+    return project_bible.write_handover(req.handover)
 
 
 @app.post("/api/tools/approve")
@@ -996,6 +1018,7 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
                 f"[Sandbox Git Safety Net] HEAD={hist['head']}, latest_green={hist.get('latest_green') or 'none'}. "
                 "Pre-edit checkpoints are automatic; use sandbox_history, sandbox_diff, or sandbox_rollback if needed."
             )
+        system_parts.append(project_bible.system_pointer())
 
     messages: list[dict[str, Any]] = []
     if system_parts:
@@ -1325,7 +1348,7 @@ async def compact_chat(req: CompactRequest) -> dict[str, Any]:
         "You are compressing an ongoing conversation so it can continue cleanly within a context window.\n"
         "Merge the existing session notes (if any) with the older conversation messages below into crisp, "
         "dense Markdown notes using these sections:\n"
-        "## Goal\n## Decisions & Constraints\n## Code / Files State\n## Next Steps\n"
+        "## Goal\n## Done & Owed\n## Gotchas & Constraints\n## Seen, Not Fixed\n"
         "Preserve exact file paths, symbol names, numbers, errors, and user preferences. Omit filler.\n\n"
         f"EXISTING SESSION NOTES:\n{req.existing_notes.strip() or '(none)'}\n\n"
         f"OLDER MESSAGES TO COMPACT:\n{transcript}"
@@ -1347,6 +1370,7 @@ async def compact_chat(req: CompactRequest) -> dict[str, Any]:
     git_summary = sandbox_git.get_compaction_summary(limit=10)
     if git_summary:
         notes = f"{notes}\n\n{git_summary}".strip()
+    project_bible.write_handover(notes)
     chat_id = re.sub(r"[^a-zA-Z0-9_-]", "", req.chat_id or "") or uuid.uuid4().hex[:12]
     notes_path = NOTES_DIR / f"{chat_id}.md"
     notes_path.write_text(notes, encoding="utf-8")

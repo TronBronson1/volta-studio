@@ -1053,6 +1053,39 @@ $("btn-clean-sandbox")?.addEventListener("click", async () => {
   await loadCheckpoints();
 });
 
+/* Project Bible (.volta/MAP.md + .volta/HANDOVER.md) */
+async function loadBible() {
+  const mapEl = $("bible-map-pre");
+  const ta = $("bible-handover-textarea");
+  if (!mapEl || !ta) return;
+  mapEl.textContent = "Scanning sandbox...";
+  try {
+    const data = await api("/api/sandbox/bible");
+    mapEl.textContent = data.map || "(empty)";
+    ta.value = data.handover || "";
+  } catch (err) {
+    mapEl.textContent = `Failed to load Project Bible: ${err.message}`;
+  }
+}
+
+$("btn-open-bible")?.addEventListener("click", async () => {
+  $("bible-modal")?.classList.remove("hidden");
+  await loadBible();
+});
+$("btn-close-bible")?.addEventListener("click", () => {
+  $("bible-modal")?.classList.add("hidden");
+});
+$("btn-refresh-bible")?.addEventListener("click", loadBible);
+$("btn-save-bible")?.addEventListener("click", async () => {
+  const ta = $("bible-handover-textarea");
+  if (!ta) return;
+  await api("/api/sandbox/bible/handover", {
+    method: "POST",
+    body: JSON.stringify({ handover: ta.value || "" }),
+  });
+  await loadBible();
+});
+
 async function saveCurrentChat() {
   if (!state.messages.length) return;
   const firstUser = state.messages.find((m) => m.role === "user")?.content || "New Chat";

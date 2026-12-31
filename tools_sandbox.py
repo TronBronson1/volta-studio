@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import project_bible
 import sandbox_git
 
 BASE_DIR = (
@@ -235,6 +236,7 @@ def _run_python_sync(code: str, python_exe: str) -> dict[str, Any]:
             timeout=10,
         )
         sandbox_git.checkpoint("[post-run] run_python modified files")
+        project_bible.refresh_map()
         output = (proc.stdout or "") + (f"\n[stderr]\n{proc.stderr}" if proc.stderr else "")
         res: dict[str, Any] = {
             "exit_code": proc.returncode,
@@ -297,7 +299,9 @@ def _sandbox_write_sync(path: str, content: str) -> dict[str, Any]:
     rel = target.relative_to(SANDBOX_DIR).as_posix()
     sandbox_git.pre_modify_checkpoint(rel, content)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    target.write_text(req_content := content, encoding="utf-8")
+    if not rel.startswith(".volta/"):
+        project_bible.refresh_map()
     post = sandbox_git.post_modify_commit(rel, source="sandbox_write")
     res: dict[str, Any] = {
         "written": rel,

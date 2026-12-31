@@ -101,6 +101,7 @@
                 <button id="btn-compact-ctx" class="btn btn-secondary btn-xs" type="button" title="Compress older turns into Session Notes now">🗜 Compact</button>
                 <button id="btn-open-notes" class="btn btn-secondary btn-xs" type="button" title="View or edit Session Notes">📝 Notes</button>
                 <button id="btn-open-checkpoints" class="btn btn-secondary btn-xs" type="button" title="Sandbox Git Checkpoints & Rollback">↺ Checkpoints</button>
+                <button id="btn-open-bible" class="btn btn-secondary btn-xs" type="button" title="View auto-generated Project Map and edit Handover">📖 Bible</button>
               </div>
 
               <div class="chat-composer" id="chat-composer">
@@ -538,6 +539,26 @@
         <div id="checkpoints-status" class="muted" style="font-size:12px;"></div>
         <div id="checkpoints-list" class="nodes-list"></div>
         <pre id="checkpoint-diff-pre" class="checkpoint-diff-pre hidden"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- Project Bible Modal -->
+  <div id="bible-modal" class="preview-modal hidden">
+    <div class="nodes-dialog">
+      <div class="preview-header">
+        <span>Project Bible (.volta/)</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button id="btn-refresh-bible" class="btn btn-secondary btn-xs">Refresh Map</button>
+          <button id="btn-save-bible" class="btn btn-primary btn-xs">Save Handover</button>
+          <button id="btn-close-bible" class="btn btn-danger btn-xs">Close</button>
+        </div>
+      </div>
+      <div class="nodes-body">
+        <h4 style="margin:0;font-size:13px;">Live Map (.volta/MAP.md)</h4>
+        <pre id="bible-map-pre" class="checkpoint-diff-pre" style="max-height:220px;"></pre>
+        <h4 style="margin:4px 0 0 0;font-size:13px;">Milestone Handover (.volta/HANDOVER.md)</h4>
+        <textarea id="bible-handover-textarea" rows="10" style="width:100%;font-family:var(--mono);font-size:12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px;resize:vertical;"></textarea>
       </div>
     </div>
   </div>
