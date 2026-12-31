@@ -363,8 +363,18 @@ async function loadModels() {
     .join("");
   $("ctrl-draft-model").innerHTML = `<option value="">(None)</option>` + draftOpts;
 
-  const muse = state.models.find((m) => m.name.toLowerCase().includes("muse-glimmer-1.5"));
-  if (muse) $("ctrl-model-select").value = muse.path;
+  const nonDraft = state.models.filter((m) => !m.is_draft);
+  const preferred =
+    nonDraft.find((m) => {
+      const n = m.name.toLowerCase();
+      return n.includes("qwen4") && n.includes("q4_k_m");
+    }) ||
+    nonDraft.find((m) => m.name.toLowerCase().includes("qwen4")) ||
+    nonDraft.find((m) => m.name.toLowerCase().includes("muse-glimmer-1.5"));
+  if (preferred) {
+    $("ctrl-model-select").value = preferred.path;
+    $("bench-model-select").value = preferred.path;
+  }
 
   syncMmprojVisibility();
   renderModelsGrid();
@@ -1902,12 +1912,55 @@ $("btn-toggle-monster")?.addEventListener("click", () => {
   renderMessages();
 });
 
+/* Working Directory */
+async function loadWorkspace() {
+  const input = $("ctrl-workspace-dir");
+  if (!input) return;
+  try {
+    const res = await api("/api/workspace");
+    input.value = res.workspace_dir || "";
+  } catch {}
+}
+
+$("btn-browse-workspace")?.addEventListener("click", async () => {
+  const res = await api("/api/workspace/browse", { method: "POST" });
+  if (res.path) {
+    $("ctrl-workspace-dir").value = res.path;
+    const saved = await api("/api/workspace", {
+      method: "POST",
+      body: JSON.stringify({ path: res.path }),
+    });
+    $("ctrl-workspace-dir").value = saved.workspace_dir;
+  }
+});
+
+$("btn-set-workspace")?.addEventListener("click", async () => {
+  const val = $("ctrl-workspace-dir")?.value?.trim() || "";
+  try {
+    const saved = await api("/api/workspace", {
+      method: "POST",
+      body: JSON.stringify({ path: val || null }),
+    });
+    $("ctrl-workspace-dir").value = saved.workspace_dir;
+  } catch (err) {
+    alert(`Failed to set working directory: ${err.message}`);
+  }
+});
+
+$("btn-reset-workspace")?.addEventListener("click", async () => {
+  const saved = await api("/api/workspace", {
+    method: "POST",
+    body: JSON.stringify({ path: null }),
+  });
+  $("ctrl-workspace-dir").value = saved.workspace_dir;
+});
+
 /* Boot */
 (async function init() {
   syncMonsterToggleBtn();
   renderMessages(true);
   await loadNodes();
-  await Promise.all([loadModels(), loadSkills(), refreshChatList(), pollGpu(), pollStatus(), refreshBenchmarks()]);
+  await Promise.all([loadModels(), loadSkills(), loadWorkspace(), refreshChatList(), pollGpu(), pollStatus(), refreshBenchmarks()]);
   setInterval(pollGpu, 2000);
   setInterval(pollStatus, 1500);
   setInterval(() => {

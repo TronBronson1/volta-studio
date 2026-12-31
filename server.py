@@ -120,6 +120,14 @@ def save_config(cfg: dict[str, Any]) -> None:
         json.dump(cfg, f, indent=2)
 
 
+_init_cfg = load_config()
+if _init_cfg.get("workspace_dir"):
+    try:
+        sandbox_git.set_workspace_dir(_init_cfg["workspace_dir"])
+    except Exception:
+        pass
+
+
 def load_skills() -> list[dict[str, Any]]:
     skills: list[dict[str, Any]] = []
     for p in sorted(SKILLS_DIR.glob("*.json")):
@@ -590,6 +598,10 @@ class BibleHandoverRequest(BaseModel):
     handover: str = ""
 
 
+class WorkspaceUpdateRequest(BaseModel):
+    path: str | None = None
+
+
 class ChatStreamRequest(BaseModel):
     messages: list[ChatMessage]
     temperature: float = 0.7
@@ -839,12 +851,13 @@ def get_skills() -> dict[str, Any]:
 
 @app.get("/api/sandbox")
 def get_sandbox_files() -> dict[str, Any]:
+    root = sandbox_git.get_workspace_dir()
     items: list[dict[str, Any]] = []
-    for p in sorted(SANDBOX_DIR.rglob("*")):
+    for p in sorted(root.rglob("*")):
         if "_runs" in p.parts or ".git" in p.parts:
             continue
         if p.is_file():
-            rel = p.relative_to(SANDBOX_DIR).as_posix()
+            rel = p.relative_to(root).as_posix()
             items.append(
                 {
                     "path": rel,
@@ -873,7 +886,8 @@ def upload_sandbox_file(req: SandboxUploadRequest) -> dict[str, Any]:
         target = safe_sandbox_path(raw_name)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    rel = target.relative_to(SANDBOX_DIR).as_posix()
+    root = sandbox_git.get_workspace_dir()
+    rel = target.relative_to(root).as_posix()
     sandbox_git.pre_modify_checkpoint(rel, req.content)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(req.content, encoding="utf-8")
@@ -925,7 +939,7 @@ def diff_sandbox(ref: str = "HEAD~1", path: str | None = None) -> dict[str, Any]
 
 @app.post("/api/sandbox/open-explorer")
 def open_sandbox_explorer(req: SandboxOpenExplorerRequest) -> dict[str, Any]:
-    target = SANDBOX_DIR
+    target = sandbox_git.get_workspace_dir()
     if req.path and req.path.strip():
         try:
             candidate = safe_sandbox_path(req.path.strip())
@@ -939,6 +953,50 @@ def open_sandbox_explorer(req: SandboxOpenExplorerRequest) -> dict[str, Any]:
         else:
             subprocess.Popen(["explorer", str(target)])
     return {"opened": str(target)}
+
+
+@app.get("/api/workspace")
+def get_workspace() -> dict[str, Any]:
+    return {
+        "workspace_dir": str(sandbox_git.get_workspace_dir()),
+        "default_dir": str(sandbox_git.DEFAULT_SANDBOX_DIR),
+    }
+
+
+@app.post("/api/workspace")
+def set_workspace(req: WorkspaceUpdateRequest) -> dict[str, Any]:
+    try:
+        target = sandbox_git.set_workspace_dir(req.path)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cfg = load_config()
+    cfg["workspace_dir"] = str(target)
+    save_config(cfg)
+    project_bible.refresh_map()
+    return {"workspace_dir": str(target)}
+
+
+@app.post("/api/workspace/browse")
+def browse_workspace() -> dict[str, Any]:
+    if sys.platform != "win32":
+        return {"path": None}
+    current = str(sandbox_git.get_workspace_dir()).replace("'", "''")
+    ps_cmd = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        "$f.Description = 'Select Volta Studio Working Directory'; "
+        f"$f.SelectedPath = '{current}'; "
+        "if ($f.ShowDialog() -eq 'OK') { Write-Output $f.SelectedPath }"
+    )
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-STA", "-Command", ps_cmd],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    selected = (proc.stdout or "").strip() or None
+    return {"path": selected}
 
 
 @app.get("/api/sandbox/bible")

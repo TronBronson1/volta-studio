@@ -183,14 +183,15 @@ def get_enabled_tools(tool_modes: dict[str, str]) -> list[dict[str, Any]]:
 
 
 def safe_sandbox_path(rel_path: str) -> Path:
-    """Resolve a relative path strictly inside SANDBOX_DIR, blocking traversal and absolute paths."""
+    """Resolve a relative path strictly inside the active workspace, blocking traversal and absolute paths."""
+    root = sandbox_git.get_workspace_dir()
     cleaned = (rel_path or "").strip().lstrip("/\\")
     p = Path(cleaned)
     if p.is_absolute() or ".." in p.parts:
         raise ValueError(f"Path must stay inside sandbox: {rel_path}")
-    resolved = (SANDBOX_DIR / p).resolve()
+    resolved = (root / p).resolve()
     try:
-        resolved.relative_to(SANDBOX_DIR)
+        resolved.relative_to(root)
     except ValueError as exc:
         raise ValueError(f"Path escapes sandbox jail: {rel_path}") from exc
     return resolved
@@ -220,15 +221,16 @@ def validate_public_url(url: str) -> str:
 
 
 def _run_python_sync(code: str, python_exe: str) -> dict[str, Any]:
+    root = sandbox_git.get_workspace_dir()
     sandbox_git.checkpoint("[pre-run] before run_python")
-    runs_dir = SANDBOX_DIR / "_runs"
+    runs_dir = root / "_runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     script_path = runs_dir / f"run_{uuid.uuid4().hex[:10]}.py"
     script_path.write_text(code, encoding="utf-8")
     try:
         proc = subprocess.run(
             [python_exe, "-I", str(script_path)],
-            cwd=str(SANDBOX_DIR),
+            cwd=str(root),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -265,14 +267,15 @@ def _run_python_sync(code: str, python_exe: str) -> dict[str, Any]:
 
 
 def _sandbox_list_sync(subdir: str = "") -> dict[str, Any]:
-    target = safe_sandbox_path(subdir) if subdir.strip() else SANDBOX_DIR
+    root = sandbox_git.get_workspace_dir()
+    target = safe_sandbox_path(subdir) if subdir.strip() else root
     if not target.exists() or not target.is_dir():
         raise ValueError(f"Directory not found: {subdir}")
     entries: list[dict[str, Any]] = []
     for item in sorted(target.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
         if item.name in ("_runs", ".git"):
             continue
-        rel = item.relative_to(SANDBOX_DIR).as_posix()
+        rel = item.relative_to(root).as_posix()
         entries.append(
             {
                 "name": item.name,
@@ -285,18 +288,20 @@ def _sandbox_list_sync(subdir: str = "") -> dict[str, Any]:
 
 
 def _sandbox_read_sync(path: str) -> dict[str, Any]:
+    root = sandbox_git.get_workspace_dir()
     target = safe_sandbox_path(path)
     if not target.exists() or not target.is_file():
         raise ValueError(f"File not found: {path}")
     content = target.read_text(encoding="utf-8", errors="replace")
-    return {"path": target.relative_to(SANDBOX_DIR).as_posix(), "content": content[:16000]}
+    return {"path": target.relative_to(root).as_posix(), "content": content[:16000]}
 
 
 def _sandbox_write_sync(path: str, content: str) -> dict[str, Any]:
     if not path.strip():
         raise ValueError("Path cannot be empty.")
+    root = sandbox_git.get_workspace_dir()
     target = safe_sandbox_path(path)
-    rel = target.relative_to(SANDBOX_DIR).as_posix()
+    rel = target.relative_to(root).as_posix()
     sandbox_git.pre_modify_checkpoint(rel, content)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(req_content := content, encoding="utf-8")
@@ -343,7 +348,7 @@ async def _screenshot_url_async(url: str) -> dict[str, Any]:
     from playwright.async_api import async_playwright
 
     safe_url = validate_public_url(url)
-    shots_dir = SANDBOX_DIR / "screenshots"
+    shots_dir = sandbox_git.get_workspace_dir() / "screenshots"
     shots_dir.mkdir(parents=True, exist_ok=True)
     filename = f"shot_{uuid.uuid4().hex[:10]}.png"
     out_path = shots_dir / filename

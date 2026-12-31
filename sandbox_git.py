@@ -8,8 +8,24 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SANDBOX_DIR = (Path.home() / ".volta-studio" / "sandbox").resolve()
+DEFAULT_SANDBOX_DIR = (Path.home() / ".volta-studio" / "sandbox").resolve()
+SANDBOX_DIR = DEFAULT_SANDBOX_DIR
 SANDBOX_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def get_workspace_dir() -> Path:
+    return SANDBOX_DIR
+
+
+def set_workspace_dir(path: str | Path | None = None) -> Path:
+    global SANDBOX_DIR
+    if path is None or not str(path).strip():
+        target = DEFAULT_SANDBOX_DIR
+    else:
+        target = Path(str(path).strip()).expanduser().resolve()
+    target.mkdir(parents=True, exist_ok=True)
+    SANDBOX_DIR = target
+    return SANDBOX_DIR
 
 _REF_RE = re.compile(r"^[a-zA-Z0-9._~^/-]+$")
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
