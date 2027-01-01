@@ -8,6 +8,7 @@ const state = {
   messages: [],
   pendingImages: [],
   pendingFiles: [],
+  chatWorkspaceDir: null,
   engineStatus: { state: "idle", model: null, model_caps: {} },
   abortController: null,
   htmlBlocks: [],
@@ -863,12 +864,20 @@ async function refreshChatList() {
     .join("");
 }
 
+function normalizePath(p) {
+  return String(p || "").trim().replace(/[\\/]+$/, "").toLowerCase();
+}
+
 window.openChat = async (id) => {
   const [chat, notesRes] = await Promise.all([
     api(`/api/chats/${id}`),
     api(`/api/chats/${id}/notes`).catch(() => ({ notes: "" })),
   ]);
   state.activeChatId = chat.id;
+  state.chatWorkspaceDir = chat.workspace_dir || null;
+  if (chat.max_tool_calls && $("ctrl-max-tool-calls")) {
+    $("ctrl-max-tool-calls").value = chat.max_tool_calls;
+  }
   state.messages = chat.messages || [];
   state.sessionNotes = notesRes.notes || "";
   const lastWithStats = [...state.messages].reverse().find((m) => m.stats && m.stats.total_tokens);
@@ -876,6 +885,21 @@ window.openChat = async (id) => {
   updateContextMeter();
   renderMessages();
   refreshChatList();
+
+  const activeWs = $("ctrl-workspace-dir")?.value?.trim() || "";
+  if (state.chatWorkspaceDir && activeWs && normalizePath(state.chatWorkspaceDir) !== normalizePath(activeWs)) {
+    if (
+      confirm(
+        `This chat belongs to:\n${state.chatWorkspaceDir}\n\nYour current Working Directory is:\n${activeWs}\n\nSwitch Working Directory to match this chat? (Cancel to stay in current folder)`
+      )
+    ) {
+      const saved = await api("/api/workspace", {
+        method: "POST",
+        body: JSON.stringify({ path: state.chatWorkspaceDir }),
+      });
+      if ($("ctrl-workspace-dir")) $("ctrl-workspace-dir").value = saved.workspace_dir;
+    }
+  }
 };
 
 window.deleteChat = async (id) => {
@@ -890,6 +914,7 @@ window.deleteChat = async (id) => {
 
 $("btn-new-chat").addEventListener("click", () => {
   state.activeChatId = null;
+  state.chatWorkspaceDir = null;
   state.messages = [];
   state.sessionNotes = "";
   state.contextUsedTokens = 0;
@@ -1124,10 +1149,13 @@ async function saveCurrentChat() {
       id: state.activeChatId,
       title,
       model_name: state.engineStatus.model?.name || null,
+      workspace_dir: $("ctrl-workspace-dir")?.value?.trim() || null,
+      max_tool_calls: Number($("ctrl-max-tool-calls")?.value || 40),
       messages: state.messages,
     }),
   });
   state.activeChatId = saved.id;
+  state.chatWorkspaceDir = saved.workspace_dir || state.chatWorkspaceDir;
   refreshChatList();
 }
 
@@ -1140,6 +1168,22 @@ async function sendMessage() {
   if (state.engineStatus.state !== "ready") {
     alert("Model is not ready yet. Click 'Load Model' and wait for status 'Ready'.");
     return;
+  }
+
+  const activeWs = $("ctrl-workspace-dir")?.value?.trim() || "";
+  if (state.chatWorkspaceDir && activeWs && normalizePath(state.chatWorkspaceDir) !== normalizePath(activeWs)) {
+    if (
+      !confirm(
+        `Workspace mismatch!\nChat workspace: ${state.chatWorkspaceDir}\nActive workspace: ${activeWs}\n\nClick OK to switch to the chat's workspace before sending, or Cancel to abort.`
+      )
+    ) {
+      return;
+    }
+    const savedWs = await api("/api/workspace", {
+      method: "POST",
+      body: JSON.stringify({ path: state.chatWorkspaceDir }),
+    });
+    if ($("ctrl-workspace-dir")) $("ctrl-workspace-dir").value = savedWs.workspace_dir;
   }
 
   input.value = "";
@@ -1950,6 +1994,7 @@ $("btn-browse-workspace")?.addEventListener("click", async () => {
       body: JSON.stringify({ path: res.path }),
     });
     $("ctrl-workspace-dir").value = saved.workspace_dir;
+    if (!state.activeChatId) state.chatWorkspaceDir = null;
   }
 });
 
@@ -1961,6 +2006,7 @@ $("btn-set-workspace")?.addEventListener("click", async () => {
       body: JSON.stringify({ path: val || null }),
     });
     $("ctrl-workspace-dir").value = saved.workspace_dir;
+    if (!state.activeChatId) state.chatWorkspaceDir = null;
   } catch (err) {
     alert(`Failed to set working directory: ${err.message}`);
   }
@@ -1972,6 +2018,7 @@ $("btn-reset-workspace")?.addEventListener("click", async () => {
     body: JSON.stringify({ path: null }),
   });
   $("ctrl-workspace-dir").value = saved.workspace_dir;
+  if (!state.activeChatId) state.chatWorkspaceDir = null;
 });
 
 /* Boot */

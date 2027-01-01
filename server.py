@@ -635,6 +635,9 @@ class ChatSaveRequest(BaseModel):
     id: str | None = None
     title: str = "New Chat"
     model_name: str | None = None
+    workspace_dir: str | None = None
+    last_git_head: str | None = None
+    max_tool_calls: int | None = None
     messages: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -1427,10 +1430,15 @@ def get_chat(chat_id: str) -> dict[str, Any]:
 @app.post("/api/chats")
 def save_chat(req: ChatSaveRequest) -> dict[str, Any]:
     chat_id = re.sub(r"[^a-zA-Z0-9_-]", "", req.id or "") or uuid.uuid4().hex[:12]
+    ws_dir = (req.workspace_dir or "").strip() or str(sandbox_git.get_workspace_dir())
+    git_head = (req.last_git_head or "").strip() or sandbox_git.list_history(limit=1).get("head")
     payload = {
         "id": chat_id,
         "title": req.title.strip() or "New Chat",
         "model_name": req.model_name,
+        "workspace_dir": ws_dir,
+        "last_git_head": git_head,
+        "max_tool_calls": req.max_tool_calls,
         "updated_at": time.time(),
         "messages": req.messages,
     }
